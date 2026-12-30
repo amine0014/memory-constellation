@@ -112,9 +112,21 @@ export type ParseImportResult =
   | { ok: false; error: string };
 
 export function parseImport(jsonText: string): ParseImportResult {
+  // Gracefully unwrap ```json``` code fences and surrounding prose when someone pastes an AI reply here
+  let candidate = jsonText.trim();
+  const fenced = candidate.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced) {
+    candidate = fenced[1].trim();
+  }
+  const objStart = candidate.indexOf('{');
+  const objEnd = candidate.lastIndexOf('}');
+  if (objStart !== -1 && objEnd > objStart) {
+    candidate = candidate.slice(objStart, objEnd + 1);
+  }
+
   let parsed: unknown;
   try {
-    parsed = JSON.parse(jsonText);
+    parsed = JSON.parse(candidate);
   } catch {
     return { ok: false, error: 'That text is not valid JSON. Please check for missing commas or quotes.' };
   }
@@ -124,27 +136,43 @@ export function parseImport(jsonText: string): ParseImportResult {
   }
 
   const obj = parsed as Record<string, unknown>;
-  if (!Array.isArray(obj.nodes)) {
+  const rawNodesList = Array.isArray(obj.nodes)
+    ? obj.nodes
+    : Array.isArray(obj.proposedNodes)
+      ? obj.proposedNodes
+      : null;
+  if (!rawNodesList) {
     return { ok: false, error: 'Missing required "nodes" array in JSON.' };
   }
 
   const warnings: string[] = [];
   const nowIso = new Date().toISOString();
   const seenIds = new Set<string>();
+  const refToId = new Map<string, string>();
   const nodes: MemoryNode[] = [];
 
-  for (const [idx, rawNode] of obj.nodes.entries()) {
+  for (const [idx, rawNode] of rawNodesList.entries()) {
     if (!rawNode || typeof rawNode !== 'object') {
       warnings.push(`Skipped invalid node entry at index ${idx}.`);
       continue;
     }
     const n = rawNode as Record<string, unknown>;
-    const id = typeof n.id === 'string' && n.id.trim() ? n.id.trim() : `node_${idx}_${Date.now()}`;
+    const rawId =
+      typeof n.id === 'string' && n.id.trim()
+        ? n.id.trim()
+        : typeof n.tempId === 'string' && n.tempId.trim()
+          ? n.tempId.trim()
+          : '';
+    const id = rawId || `node_${idx}_${Date.now()}`;
     if (seenIds.has(id)) {
       warnings.push(`Skipped duplicate node id "${id}".`);
       continue;
     }
     seenIds.add(id);
+    if (typeof n.tempId === 'string' && n.tempId.trim()) {
+      refToId.set(n.tempId.trim(), id);
+    }
+    refToId.set(id, id);
 
     const x = clamp(n.x, -100, 100, 0);
     const y = clamp(n.y, -100, 100, 0);
@@ -191,15 +219,31 @@ export function parseImport(jsonText: string): ParseImportResult {
   }
 
   const nodeIdSet = new Set(nodes.map((n) => n.id));
-  const rawLinks = Array.isArray(obj.links) ? obj.links : [];
+  const rawLinks = Array.isArray(obj.links)
+    ? obj.links
+    : Array.isArray(obj.proposedLinks)
+      ? obj.proposedLinks
+      : [];
   const links: MemoryLink[] = [];
   const seenLinkIds = new Set<string>();
 
   for (const [idx, rawLink] of rawLinks.entries()) {
     if (!rawLink || typeof rawLink !== 'object') continue;
     const l = rawLink as Record<string, unknown>;
-    const fromId = typeof l.fromId === 'string' ? l.fromId : '';
-    const toId = typeof l.toId === 'string' ? l.toId : '';
+    const rawFrom =
+      typeof l.fromId === 'string' && l.fromId.trim()
+        ? l.fromId.trim()
+        : typeof l.fromRef === 'string' && l.fromRef.trim()
+          ? l.fromRef.trim()
+          : '';
+    const rawTo =
+      typeof l.toId === 'string' && l.toId.trim()
+        ? l.toId.trim()
+        : typeof l.toRef === 'string' && l.toRef.trim()
+          ? l.toRef.trim()
+          : '';
+    const fromId = refToId.get(rawFrom) || rawFrom;
+    const toId = refToId.get(rawTo) || rawTo;
     if (!nodeIdSet.has(fromId) || !nodeIdSet.has(toId) || fromId === toId) {
       warnings.push(`Skipped link at index ${idx} referencing missing or identical nodes.`);
       continue;

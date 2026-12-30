@@ -106,6 +106,30 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
+/**
+ * Reads plain text from clipboard in one tap when supported & permitted.
+ * Returns null cleanly if blocked or unavailable so the UI can focus the textarea instead.
+ */
+export async function readTextFromClipboard(): Promise<string | null> {
+  if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
+    return null;
+  }
+  try {
+    const text = await navigator.clipboard.readText();
+    return text && text.trim() ? text : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Returns true if the text contains a valid structured Memory Constellation JSON object
+ * (bare or wrapped in ```json``` fences) with at least one node.
+ */
+export function hasStructuredAiJson(rawText: string): boolean {
+  return tryParseStructuredJson(rawText) !== null;
+}
+
 function tryParseStructuredJson(rawText: string): {
   proposedNodes: ProposedNodeDraft[];
   proposedLinks: ProposedLinkDraft[];

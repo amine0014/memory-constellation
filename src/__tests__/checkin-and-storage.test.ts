@@ -75,4 +75,27 @@ describe('JSON export and import', () => {
     const result = parseImport('{ broken json');
     expect(result.ok).toBe(false);
   });
+
+  it('imports fenced AI JSON using tempId/fromRef/toRef seamlessly in Data -> Restore', () => {
+    const fenced = [
+      'Here is your map:',
+      '```json',
+      JSON.stringify({
+        nodes: [
+          { tempId: 'n1', title: 'Old job', x: -50, y: -30, emotion: 'sadness', intensity: 7, domains: ['Work/Study'], status: 'past' },
+          { tempId: 'n2', title: 'New path', x: 50, y: 60, emotion: 'joy', intensity: 8, domains: ['Work/Study'], status: 'possible' },
+        ],
+        links: [{ fromRef: 'n1', toRef: 'n2', type: 'led_to', reason: 'Prompted a change.' }],
+      }),
+      '```',
+    ].join('\n');
+
+    const result = parseImport(fenced);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.nodes).toHaveLength(2);
+    expect(result.links).toHaveLength(1);
+    expect(result.links[0].fromId).toBe('n1');
+    expect(result.links[0].toId).toBe('n2');
+  });
 });

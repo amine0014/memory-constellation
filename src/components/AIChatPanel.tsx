@@ -3,6 +3,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  ClipboardPaste,
   Copy,
   Eye,
   Loader2,
@@ -31,6 +32,8 @@ import {
   MEMORY_EXPORT_PROMPT,
   copyTextToClipboard,
   extractConstellationLocally,
+  hasStructuredAiJson,
+  readTextFromClipboard,
 } from '../utils/localExtractor';
 import { CrisisBanner } from './CrisisBanner';
 
@@ -152,6 +155,73 @@ export function AIChatPanel({
   const [checkedLinks, setCheckedLinks] = useState<Record<string, Set<number>>>({});
 
   const endRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const importJsonIntoChat = (rawText: string): boolean => {
+    const local = extractConstellationLocally(rawText);
+    if (local.safetyStop) {
+      setCrisisGuidance({
+        title: 'Please pause and reach out for real-world support',
+        message:
+          'This text suggests you may be in danger or thinking about hurting yourself. Analysis is paused—please reach out to someone who can help right now.',
+        steps: [
+          'If you are in immediate danger, call local emergency services (911 US/Canada, 112 EU, 999 UK).',
+          'In the US/Canada, call or text 988 (Suicide & Crisis Lifeline, free, 24/7).',
+          'Outside North America, find free local support at https://findahelpline.com/.',
+          'Reach out to a trusted friend, family member, or loved one.',
+        ],
+      });
+      return true;
+    }
+    if (local.proposedNodes.length === 0) return false;
+
+    const userMsg: ChatMessage = {
+      id: `msg_u_${Date.now()}`,
+      role: 'user',
+      content: rawText.length > 260 ? `${rawText.slice(0, 260)}…` : rawText,
+      createdAt: new Date().toISOString(),
+    };
+    const botId = `msg_a_${Date.now() + 1}`;
+    const botMsg: ChatMessage = {
+      id: botId,
+      role: 'assistant',
+      content: local.reply,
+      provider: 'json-import',
+      model: null,
+      proposedNodes: local.proposedNodes,
+      proposedLinks: local.proposedLinks,
+      applied: false,
+      createdAt: new Date().toISOString(),
+    };
+    setCheckedNodes((prev) => ({
+      ...prev,
+      [botId]: new Set(local.proposedNodes.map((n) => n.tempId)),
+    }));
+    if (local.proposedLinks.length > 0) {
+      setCheckedLinks((prev) => ({
+        ...prev,
+        [botId]: new Set(local.proposedLinks.map((_, i) => i)),
+      }));
+    }
+    onMessagesChange([...messages, userMsg, botMsg]);
+    setInput('');
+    setChatError(null);
+    return true;
+  };
+
+  const handleOneTapPasteJson = async () => {
+    setChatError(null);
+    const text = await readTextFromClipboard();
+    if (!text) {
+      composerRef.current?.focus();
+      setChatError('Long-press or press Ctrl+V in the message box below to paste your AI JSON.');
+      return;
+    }
+    if (!importJsonIntoChat(text)) {
+      setInput(text);
+      composerRef.current?.focus();
+    }
+  };
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -474,7 +544,29 @@ export function AIChatPanel({
           </button>
         </div>
 
-        {/* Permission toggles + prominent Copy AI Prompt action */}
+        {/* Quick 1-tap Copy Prompt & Paste JSON row */}
+        <div className="easy-two-btns" style={{ marginTop: 8 }}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => void handleCopyPrompt()}
+            title="Copy prompt to paste into ChatGPT, Claude, or Gemini"
+          >
+            {copiedPrompt ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+            {copiedPrompt ? 'Copied!' : '1. Copy prompt'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => void handleOneTapPasteJson()}
+            title="Read AI JSON from clipboard and preview nodes immediately"
+          >
+            <ClipboardPaste size={12} aria-hidden="true" />
+            2. Paste AI JSON
+          </button>
+        </div>
+
+        {/* Permission toggles */}
         <div className="chat-access-row">
           <label className={`chip ${allowReadMap ? 'active' : ''}`} style={{ cursor: 'pointer', fontSize: 11 }}>
             <input
@@ -498,24 +590,12 @@ export function AIChatPanel({
           </label>
           <button
             type="button"
-            className="btn btn-sm"
-            style={{ fontSize: 11, marginLeft: 'auto' }}
-            onClick={() => void handleCopyPrompt()}
-            title="Copy prompt to paste into ChatGPT, Claude, or Gemini"
-          >
-            {copiedPrompt ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
-            {copiedPrompt ? 'Copied!' : 'Copy AI prompt'}
-          </button>
-        </div>
-        <div style={{ marginTop: 5, display: 'flex', justifyContent: 'flex-end' }}>
-          <button
-            type="button"
             className={`btn btn-ghost btn-sm ${showMemoryHelper ? 'active' : ''}`}
-            style={{ fontSize: 10.5, padding: '2px 6px' }}
+            style={{ fontSize: 10.5, marginLeft: 'auto', padding: '2px 6px' }}
             onClick={() => setShowMemoryHelper((s) => !s)}
           >
             <Sparkles size={10} aria-hidden="true" />
-            {showMemoryHelper ? 'Hide prompt preview' : 'Preview prompt'}
+            {showMemoryHelper ? 'Hide prompt' : 'Preview prompt'}
           </button>
         </div>
       </div>
@@ -693,22 +773,25 @@ export function AIChatPanel({
           <div className="chat-empty" style={{ display: 'grid', gap: 9 }}>
             <div>
               <p style={{ margin: '0 0 4px', fontWeight: 600, color: 'var(--text-primary)' }}>
-                Get thoughts from your AI
+                Import thoughts from your AI
               </p>
               <p className="section-muted" style={{ lineHeight: 1.5 }}>
-                1. Copy the prompt below<br />
-                2. Paste it into ChatGPT, Claude, or Gemini<br />
-                3. Paste the reply below &amp; hit <strong>Send</strong>
+                Tap <strong>1. Copy prompt</strong> → paste in ChatGPT / Claude / Gemini → tap{' '}
+                <strong>2. Paste AI JSON</strong>.
               </p>
             </div>
-            <div>
+            <div className="easy-two-btns">
+              <button type="button" className="btn btn-sm" onClick={() => void handleCopyPrompt()}>
+                {copiedPrompt ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                {copiedPrompt ? 'Copied!' : '1. Copy prompt'}
+              </button>
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
-                onClick={() => void handleCopyPrompt()}
+                onClick={() => void handleOneTapPasteJson()}
               >
-                {copiedPrompt ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-                {copiedPrompt ? 'Copied! Now paste into your AI' : 'Copy prompt for ChatGPT / Claude / Gemini'}
+                <ClipboardPaste size={13} aria-hidden="true" />
+                2. Paste AI JSON
               </button>
             </div>
           </div>
@@ -856,15 +939,19 @@ export function AIChatPanel({
       {/* Composer */}
       <div className="chat-composer">
         <textarea
+          ref={composerRef}
           className="textarea"
           rows={2}
           value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder={
-            allowFillMap
-              ? 'Share thoughts or paste what your AI knows about you…'
-              : 'Ask about your constellation…'
-          }
+          onChange={(e) => {
+            const val = e.target.value;
+            if (allowFillMap && hasStructuredAiJson(val)) {
+              importJsonIntoChat(val);
+              return;
+            }
+            setInput(val);
+          }}
+          placeholder="Paste AI JSON here (auto-imports) or type a message…"
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();

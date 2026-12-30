@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractConstellationLocally } from '../utils/localExtractor';
+import { extractConstellationLocally, hasStructuredAiJson } from '../utils/localExtractor';
 
 describe('extractConstellationLocally', () => {
   it('extracts clamped proposed nodes and links without a color property', () => {
@@ -70,5 +70,7 @@ describe('extractConstellationLocally', () => {
     expect(res.proposedNodes[1].checkInDate).toBe('2027-02-01');
     expect(res.proposedLinks).toHaveLength(1);
     expect(res.proposedLinks[0].type).toBe('led_to');
+    expect(hasStructuredAiJson(aiReply)).toBe(true);
+    expect(hasStructuredAiJson('just a normal chat message')).toBe(false);
   });
 });

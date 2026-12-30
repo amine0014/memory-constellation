@@ -1,5 +1,16 @@
-import { useState } from 'react';
-import { Check, ChevronDown, ChevronUp, Copy, Loader2, Plug, Sparkles, Wand2, X } from 'lucide-react';
+import { useRef, useState } from 'react';
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  ClipboardPaste,
+  Copy,
+  Loader2,
+  Plug,
+  Sparkles,
+  Wand2,
+  X,
+} from 'lucide-react';
 import { EMOTION_META, LINK_META, getEmotionColor } from '../constants/taxonomy';
 import { sendAiChat, testAiConnection, updateAiConfig } from '../services/aiClient';
 import { KEY_HELP_LINKS, detectProviderFromKey } from '../services/directBrowserAi';
@@ -13,6 +24,8 @@ import {
   MEMORY_EXPORT_PROMPT,
   copyTextToClipboard,
   extractConstellationLocally,
+  hasStructuredAiJson,
+  readTextFromClipboard,
 } from '../utils/localExtractor';
 import { detectCrisisText } from '../utils/safety';
 import { CrisisBanner } from './CrisisBanner';
@@ -71,6 +84,7 @@ export function WelcomeAiModal({
   const [cfgMessage, setCfgMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [pasteHint, setPasteHint] = useState<string | null>(null);
   const [memoryText, setMemoryText] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
   const [genError, setGenError] = useState<string | null>(null);
@@ -81,7 +95,24 @@ export function WelcomeAiModal({
   const [checkedNodes, setCheckedNodes] = useState<Set<string>>(new Set());
   const [checkedLinks, setCheckedLinks] = useState<Set<number>>(new Set());
 
+  const memoryInputRef = useRef<HTMLTextAreaElement | null>(null);
   const activeMeta = PROVIDER_CARDS.find((p) => p.id === selectedProvider) || PROVIDER_CARDS[0];
+
+  const applyLocalPreview = (text: string): boolean => {
+    const local = extractConstellationLocally(text);
+    if (local.safetyStop) {
+      setCrisisTriggered(true);
+      return true;
+    }
+    if (local.proposedNodes.length === 0) return false;
+    setGenError(null);
+    setPasteHint(null);
+    setProposedNodes(local.proposedNodes);
+    setProposedLinks(local.proposedLinks);
+    setCheckedNodes(new Set(local.proposedNodes.map((n) => n.tempId)));
+    setCheckedLinks(new Set(local.proposedLinks.map((_, i) => i)));
+    return true;
+  };
 
   const handleChooseProvider = (id: AIProviderId) => {
     setSelectedProvider(id);
@@ -141,8 +172,32 @@ export function WelcomeAiModal({
   const handleCopyPrompt = async () => {
     const ok = await copyTextToClipboard(MEMORY_EXPORT_PROMPT);
     setCopiedPrompt(ok);
-    if (ok) {
-      window.setTimeout(() => setCopiedPrompt(false), 2200);
+    if (ok) window.setTimeout(() => setCopiedPrompt(false), 2200);
+  };
+
+  const handleOneTapPasteJson = async () => {
+    setGenError(null);
+    setPasteHint(null);
+    const text = await readTextFromClipboard();
+    if (!text) {
+      memoryInputRef.current?.focus();
+      setPasteHint('Long-press or press Ctrl+V inside the box below to paste your AI reply.');
+      return;
+    }
+    setMemoryText(text);
+    const ok = applyLocalPreview(text);
+    if (!ok) {
+      setGenError('Could not find distinct thoughts in clipboard text yet. Try copying the JSON reply from your AI.');
+    }
+  };
+
+  const handleMemoryTextChange = (value: string) => {
+    setMemoryText(value);
+    setGenError(null);
+    setPasteHint(null);
+    // Auto-import immediately as soon as structured AI JSON is pasted!
+    if (hasStructuredAiJson(value)) {
+      applyLocalPreview(value);
     }
   };
 
@@ -161,8 +216,11 @@ export function WelcomeAiModal({
     setIsGenerating(true);
 
     try {
-      let nextNodes: ProposedNodeDraft[] = [];
-      let nextLinks: ProposedLinkDraft[] = [];
+      // Structured JSON parses instantly with zero network call
+      if (hasStructuredAiJson(trimmed)) {
+        applyLocalPreview(trimmed);
+        return;
+      }
 
       if (aiStatus.available && aiStatus.provider !== 'demo' && selectedProvider !== 'demo') {
         const res = await sendAiChat({
@@ -176,33 +234,20 @@ export function WelcomeAiModal({
           setCrisisTriggered(true);
           return;
         }
-        nextNodes = res.proposedNodes;
-        nextLinks = res.proposedLinks;
-      } else {
-        const local = extractConstellationLocally(trimmed);
-        if (local.safetyStop) {
-          setCrisisTriggered(true);
+        if (res.proposedNodes.length > 0) {
+          setProposedNodes(res.proposedNodes);
+          setProposedLinks(res.proposedLinks);
+          setCheckedNodes(new Set(res.proposedNodes.map((n) => n.tempId)));
+          setCheckedLinks(new Set(res.proposedLinks.map((_, i) => i)));
           return;
         }
-        nextNodes = local.proposedNodes;
-        nextLinks = local.proposedLinks;
       }
 
-      if (nextNodes.length === 0) {
+      if (!applyLocalPreview(trimmed)) {
         setGenError('Could not find distinct thoughts yet. Try adding 2–5 short sentences or paste the AI JSON reply.');
-        return;
       }
-
-      setProposedNodes(nextNodes);
-      setProposedLinks(nextLinks);
-      setCheckedNodes(new Set(nextNodes.map((n) => n.tempId)));
-      setCheckedLinks(new Set(nextLinks.map((_, i) => i)));
     } catch {
-      const local = extractConstellationLocally(trimmed);
-      setProposedNodes(local.proposedNodes);
-      setProposedLinks(local.proposedLinks);
-      setCheckedNodes(new Set(local.proposedNodes.map((n) => n.tempId)));
-      setCheckedLinks(new Set(local.proposedLinks.map((_, i) => i)));
+      applyLocalPreview(trimmed);
     } finally {
       setIsGenerating(false);
     }
@@ -226,12 +271,11 @@ export function WelcomeAiModal({
             <div className="row-inline" style={{ gap: 6, marginBottom: 3 }}>
               <Sparkles size={16} color="#e4e4e7" aria-hidden="true" />
               <h2 className="modal-title" id="welcome-ai-title">
-                Connect the AI that knows you best
+                Fill your constellation from your AI
               </h2>
             </div>
             <p className="section-muted">
-              Paste one API key to connect live AI — or copy the prompt into ChatGPT, Claude, or Gemini
-              and paste its reply below.
+              Two taps — no API key required. Or connect a live key below.
             </p>
           </div>
           <button type="button" className="btn btn-ghost btn-sm" onClick={onStartBlank} aria-label="Skip setup">
@@ -243,12 +287,136 @@ export function WelcomeAiModal({
           <CrisisBanner onDismiss={() => setCrisisTriggered(false)} />
         ) : (
           <>
-            {/* Step 1: One-paste easy AI connection */}
+            {/* Step 1: Easiest path — Copy prompt → Paste AI JSON */}
+            <div className="card" style={{ display: 'grid', gap: 10 }}>
+              <strong style={{ fontSize: 13 }}>
+                <Wand2 size={14} style={{ verticalAlign: 'middle', marginRight: 5 }} aria-hidden="true" />
+                1. Import from ChatGPT, Claude, or Gemini (fastest)
+              </strong>
+
+              <div className="easy-two-btns">
+                <button type="button" className="btn btn-sm" onClick={() => void handleCopyPrompt()}>
+                  {copiedPrompt ? <Check size={14} /> : <Copy size={14} />}
+                  {copiedPrompt ? 'Copied prompt!' : '1. Copy prompt'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => void handleOneTapPasteJson()}
+                >
+                  <ClipboardPaste size={14} />
+                  2. Paste AI JSON
+                </button>
+              </div>
+
+              <textarea
+                ref={memoryInputRef}
+                className="textarea"
+                rows={3}
+                value={memoryText}
+                onChange={(e) => handleMemoryTextChange(e.target.value)}
+                placeholder="Or paste your AI's JSON reply right here (it auto-imports)…"
+              />
+
+              {pasteHint && <p className="section-muted" style={{ color: '#fde68a' }}>{pasteHint}</p>}
+              {genError && <p className="error-text">{genError}</p>}
+
+              {proposedNodes.length === 0 && memoryText.trim().length > 0 && (
+                <div className="row-inline">
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={isGenerating}
+                    onClick={() => void handleGenerate()}
+                  >
+                    {isGenerating ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />}
+                    Generate my constellation
+                  </button>
+                </div>
+              )}
+
+              {proposedNodes.length > 0 && (
+                <div className="proposal-card">
+                  <strong style={{ fontSize: 12 }}>
+                    Ready to add ({proposedNodes.length} node{proposedNodes.length === 1 ? '' : 's'}
+                    {proposedLinks.length > 0 ? `, ${proposedLinks.length} link${proposedLinks.length === 1 ? '' : 's'}` : ''})
+                  </strong>
+
+                  {proposedNodes.map((n) => (
+                    <label key={n.tempId} className="proposal-row">
+                      <input
+                        type="checkbox"
+                        checked={checkedNodes.has(n.tempId)}
+                        onChange={() =>
+                          setCheckedNodes((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(n.tempId)) next.delete(n.tempId);
+                            else next.add(n.tempId);
+                            return next;
+                          })
+                        }
+                        style={{ marginTop: 2 }}
+                      />
+                      <div>
+                        <div className="row-inline" style={{ gap: 5 }}>
+                          <span
+                            className="chip-dot"
+                            style={{ backgroundColor: getEmotionColor(n.emotion) }}
+                            aria-hidden="true"
+                          />
+                          <strong style={{ fontSize: 12 }}>{n.title}</strong>
+                        </div>
+                        <div className="section-muted" style={{ fontSize: 10.5 }}>
+                          {EMOTION_META[n.emotion].shortLabel} ({n.intensity}/10) · {n.domains.join(', ')} ·{' '}
+                          {n.status}
+                        </div>
+                      </div>
+                    </label>
+                  ))}
+
+                  {proposedLinks.map((l, idx) => (
+                    <label key={idx} className="proposal-row">
+                      <input
+                        type="checkbox"
+                        checked={checkedLinks.has(idx)}
+                        onChange={() =>
+                          setCheckedLinks((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(idx)) next.delete(idx);
+                            else next.add(idx);
+                            return next;
+                          })
+                        }
+                        style={{ marginTop: 2 }}
+                      />
+                      <span style={{ fontSize: 11.5 }}>
+                        <span style={{ color: LINK_META[l.type].color, fontWeight: 600 }}>
+                          {LINK_META[l.type].label}:
+                        </span>{' '}
+                        {resolveRefLabel(l.fromRef)} → {resolveRefLabel(l.toRef)}
+                      </span>
+                    </label>
+                  ))}
+
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={checkedNodes.size === 0}
+                    onClick={handleConfirmAdd}
+                  >
+                    <Check size={13} />
+                    Add selected &amp; enter 3D graph
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Step 2: Optional 1-paste live API key connection */}
             <div className="card" style={{ display: 'grid', gap: 9 }}>
               <div className="row-between">
                 <strong style={{ fontSize: 12.5 }}>
                   <Plug size={13} style={{ verticalAlign: 'middle', marginRight: 5 }} aria-hidden="true" />
-                  1. Connect AI (optional)
+                  2. Or connect a live API key (optional)
                 </strong>
                 <span className="section-muted" style={{ fontSize: 10.5 }}>
                   {localServerOnline ? 'Stored on local server' : 'Session-only in RAM'}
@@ -269,7 +437,6 @@ export function WelcomeAiModal({
                 ))}
               </div>
 
-              {/* Single paste box auto-detects Gemini, Claude, OpenAI, OpenRouter, or Groq */}
               <div style={{ display: 'grid', gap: 6 }}>
                 <div className="row-between">
                   <label className="section-muted" htmlFor="welcome-key">
@@ -357,120 +524,6 @@ export function WelcomeAiModal({
                     )}
                   </div>
                 </>
-              )}
-            </div>
-
-            {/* Step 2: Import what your AI already knows about you */}
-            <div className="card" style={{ display: 'grid', gap: 9 }}>
-              <div className="row-between" style={{ flexWrap: 'wrap' }}>
-                <strong style={{ fontSize: 12.5 }}>
-                  <Wand2 size={13} style={{ verticalAlign: 'middle', marginRight: 5 }} aria-hidden="true" />
-                  2. Fill from what your AI knows
-                </strong>
-                <button type="button" className="btn btn-sm" onClick={() => void handleCopyPrompt()}>
-                  {copiedPrompt ? <Check size={12} /> : <Copy size={12} />}
-                  {copiedPrompt ? 'Copied!' : 'Copy prompt for AI'}
-                </button>
-              </div>
-              <p className="section-muted">
-                Copy that prompt into ChatGPT, Claude, or Gemini, then paste its reply below (no API key needed).
-              </p>
-
-              <textarea
-                className="textarea"
-                rows={4}
-                value={memoryText}
-                onChange={(e) => setMemoryText(e.target.value)}
-                placeholder={'Paste your AI reply here, or write a few bullets:\n- Left my stressful job last year.\n- Building my side project right now.'}
-              />
-
-              {genError && <p className="error-text">{genError}</p>}
-
-              <div className="row-inline">
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  disabled={isGenerating || !memoryText.trim()}
-                  onClick={() => void handleGenerate()}
-                >
-                  {isGenerating ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />}
-                  Generate my constellation
-                </button>
-              </div>
-
-              {proposedNodes.length > 0 && (
-                <div className="proposal-card">
-                  <strong style={{ fontSize: 12 }}>
-                    Review proposed nodes ({proposedNodes.length})
-                    {proposedLinks.length > 0 ? ` & links (${proposedLinks.length})` : ''}
-                  </strong>
-
-                  {proposedNodes.map((n) => (
-                    <label key={n.tempId} className="proposal-row">
-                      <input
-                        type="checkbox"
-                        checked={checkedNodes.has(n.tempId)}
-                        onChange={() =>
-                          setCheckedNodes((prev) => {
-                            const next = new Set(prev);
-                            if (next.has(n.tempId)) next.delete(n.tempId);
-                            else next.add(n.tempId);
-                            return next;
-                          })
-                        }
-                        style={{ marginTop: 2 }}
-                      />
-                      <div>
-                        <div className="row-inline" style={{ gap: 5 }}>
-                          <span
-                            className="chip-dot"
-                            style={{ backgroundColor: getEmotionColor(n.emotion) }}
-                            aria-hidden="true"
-                          />
-                          <strong style={{ fontSize: 12 }}>{n.title}</strong>
-                        </div>
-                        <div className="section-muted" style={{ fontSize: 10.5 }}>
-                          {EMOTION_META[n.emotion].shortLabel} ({n.intensity}/10) · {n.domains.join(', ')} ·{' '}
-                          {n.status}
-                        </div>
-                      </div>
-                    </label>
-                  ))}
-
-                  {proposedLinks.map((l, idx) => (
-                    <label key={idx} className="proposal-row">
-                      <input
-                        type="checkbox"
-                        checked={checkedLinks.has(idx)}
-                        onChange={() =>
-                          setCheckedLinks((prev) => {
-                            const next = new Set(prev);
-                            if (next.has(idx)) next.delete(idx);
-                            else next.add(idx);
-                            return next;
-                          })
-                        }
-                        style={{ marginTop: 2 }}
-                      />
-                      <span style={{ fontSize: 11.5 }}>
-                        <span style={{ color: LINK_META[l.type].color, fontWeight: 600 }}>
-                          {LINK_META[l.type].label}:
-                        </span>{' '}
-                        {resolveRefLabel(l.fromRef)} → {resolveRefLabel(l.toRef)}
-                      </span>
-                    </label>
-                  ))}
-
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    disabled={checkedNodes.size === 0}
-                    onClick={handleConfirmAdd}
-                  >
-                    <Check size={13} />
-                    Add selected &amp; enter 3D graph
-                  </button>
-                </div>
               )}
             </div>
 
