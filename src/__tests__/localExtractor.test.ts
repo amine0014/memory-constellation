@@ -21,4 +21,54 @@ describe('extractConstellationLocally', () => {
     expect(res.safetyStop).toBe(true);
     expect(res.proposedNodes).toHaveLength(0);
   });
+
+  it('parses fenced JSON replies from ChatGPT/Claude/Gemini with clamping and no color field', () => {
+    const aiReply = [
+      'Here is your map:',
+      '```json',
+      JSON.stringify({
+        nodes: [
+          {
+            tempId: 'n1',
+            title: 'Finished degree',
+            note: 'Proud milestone',
+            x: -140,
+            y: 80,
+            emotion: 'joy',
+            intensity: 12,
+            domains: ['Work/Study'],
+            status: 'past',
+            color: '#FFFFFF',
+          },
+          {
+            tempId: 'n2',
+            title: 'Start freelance studio',
+            note: 'Considering next quarter',
+            x: 60,
+            y: 45,
+            emotion: 'fear',
+            intensity: 8,
+            domains: ['Finance', 'Work/Study'],
+            status: 'possible',
+            checkInDate: '2027-02-01',
+          },
+        ],
+        links: [
+          { fromRef: 'n1', toRef: 'n2', type: 'led_to', reason: 'Degree built confidence.' },
+        ],
+      }),
+      '```',
+    ].join('\n');
+
+    const res = extractConstellationLocally(aiReply);
+    expect(res.safetyStop).toBe(false);
+    expect(res.proposedNodes).toHaveLength(2);
+    expect(res.proposedNodes[0].x).toBe(-100);
+    expect(res.proposedNodes[0].intensity).toBe(10);
+    expect('color' in res.proposedNodes[0]).toBe(false);
+    expect(res.proposedNodes[1].emotion).toBe('anxiety');
+    expect(res.proposedNodes[1].checkInDate).toBe('2027-02-01');
+    expect(res.proposedLinks).toHaveLength(1);
+    expect(res.proposedLinks[0].type).toBe('led_to');
+  });
 });

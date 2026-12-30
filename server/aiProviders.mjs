@@ -897,9 +897,50 @@ export async function buildCheckInQuestion({ node, outcome, config }) {
   }
 }
 
+function tryExtractStructuredChatJson(rawText) {
+  try {
+    const parsed = extractJsonObject(rawText);
+    const rawNodes = Array.isArray(parsed?.nodes)
+      ? parsed.nodes
+      : Array.isArray(parsed?.proposedNodes)
+        ? parsed.proposedNodes
+        : null;
+    if (!rawNodes || rawNodes.length === 0) return null;
+    const proposedNodes = rawNodes
+      .slice(0, 25)
+      .map((n, i) => sanitizeProposedNode({ ...n, tempId: n?.tempId || n?.id || `json_tmp_${i + 1}` }, i));
+    const rawLinks = Array.isArray(parsed?.links)
+      ? parsed.links
+      : Array.isArray(parsed?.proposedLinks)
+        ? parsed.proposedLinks
+        : [];
+    const proposedLinks = sanitizeProposedLinks(
+      rawLinks.map((l) => ({
+        fromRef: l?.fromRef || l?.fromId || '',
+        toRef: l?.toRef || l?.toId || '',
+        type: l?.type,
+        reason: l?.reason,
+      })),
+    );
+    return { proposedNodes, proposedLinks };
+  } catch {
+    return null;
+  }
+}
+
 function buildDemoChatResponse({ messages, nodes, allowReadMap, allowFillMap, today }) {
   const latestUser = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
   const trimmed = latestUser.trim();
+
+  // If user pasted a structured JSON reply from ChatGPT / Claude / Gemini, parse it directly
+  if (allowFillMap && trimmed) {
+    const structured = tryExtractStructuredChatJson(trimmed);
+    if (structured) {
+      const { proposedNodes, proposedLinks } = structured;
+      const reply = `Imported structured AI reply: found ${proposedNodes.length} thought${proposedNodes.length === 1 ? '' : 's'}${proposedLinks.length > 0 ? ` and ${proposedLinks.length} link${proposedLinks.length === 1 ? '' : 's'}` : ''}. Review them below, uncheck anything that feels off, and click **Add selected to constellation**.`;
+      return { reply, proposedNodes, proposedLinks };
+    }
+  }
 
   const proposedNodes = [];
   const proposedLinks = [];

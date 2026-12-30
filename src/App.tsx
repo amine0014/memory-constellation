@@ -365,6 +365,7 @@ export default function App() {
           selectedNodeId={selectedNodeId}
           highlightedClusterNodeIds={highlightedClusterNodeIds}
           viewMode={viewMode}
+          drawerOpen={activeDrawer !== null}
           onChangeViewMode={setViewMode}
           onSelectNode={handleSelectNodeFromGraph}
           onClearSelection={() => {

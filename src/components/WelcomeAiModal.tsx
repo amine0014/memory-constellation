@@ -8,7 +8,11 @@ import type {
   ProposedLinkDraft,
   ProposedNodeDraft,
 } from '../types/constellation';
-import { MEMORY_EXPORT_PROMPT, extractConstellationLocally } from '../utils/localExtractor';
+import {
+  MEMORY_EXPORT_PROMPT,
+  copyTextToClipboard,
+  extractConstellationLocally,
+} from '../utils/localExtractor';
 import { detectCrisisText } from '../utils/safety';
 import { CrisisBanner } from './CrisisBanner';
 
@@ -115,12 +119,10 @@ export function WelcomeAiModal({
   };
 
   const handleCopyPrompt = async () => {
-    try {
-      await navigator.clipboard.writeText(MEMORY_EXPORT_PROMPT);
-      setCopiedPrompt(true);
-      window.setTimeout(() => setCopiedPrompt(false), 2000);
-    } catch {
-      setCopiedPrompt(false);
+    const ok = await copyTextToClipboard(MEMORY_EXPORT_PROMPT);
+    setCopiedPrompt(ok);
+    if (ok) {
+      window.setTimeout(() => setCopiedPrompt(false), 2200);
     }
   };
 
@@ -322,7 +324,7 @@ export function WelcomeAiModal({
                 </strong>
                 <button type="button" className="btn btn-sm" onClick={() => void handleCopyPrompt()}>
                   {copiedPrompt ? <Check size={12} /> : <Copy size={12} />}
-                  {copiedPrompt ? 'Copied!' : 'Copy prompt'}
+                  {copiedPrompt ? 'Copied!' : 'Copy prompt for AI'}
                 </button>
               </div>
               <p className="section-muted">

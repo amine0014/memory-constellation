@@ -1,3 +1,4 @@
+import { DOMAIN_LIST, normalizeEmotion } from '../constants/taxonomy';
 import type {
   Domain,
   Emotion,
@@ -9,17 +10,215 @@ import type {
 import { addDaysFromDate, getTodayIso } from './checkin';
 import { detectCrisisText } from './safety';
 
-export const MEMORY_EXPORT_PROMPT = `Please summarize everything you know about me that would help map my thoughts and decisions:
-- Important past turning points or lessons (and how they felt)
-- What I am currently working on or experiencing
-- My upcoming plans, goals, or ideas I am weighing
-- Any ongoing worries, trade-offs, or tensions between priorities
-- Keep each item as one short bullet point, grouped under Finance, Work/Study, Family, or Friends.
-Do not guess or invent facts—only list what I have actually told you.`;
+export const MEMORY_EXPORT_PROMPT = `Map what you genuinely know about me into a JSON block for Memory Constellation.
+Include my past turning points, current projects/focus, future plans or ideas, ongoing worries, and how they connect.
+Do NOT guess or invent facts—only include things I have actually told you. Do NOT include any "color" field.
 
-function clamp(num: number, min: number, max: number): number {
-  if (!Number.isFinite(num)) return 0;
-  return Math.max(min, Math.min(max, Math.round(num)));
+Return ONLY a \`\`\`json\`\`\` block using this exact schema:
+{
+  "nodes": [
+    {
+      "tempId": "n1",
+      "title": "Short 3-7 word title",
+      "note": "Brief factual context from what I told you",
+      "x": 0,
+      "y": 0,
+      "emotion": "joy | sadness | anger | anxiety | calm",
+      "secondaryEmotion": null,
+      "intensity": 6,
+      "domains": ["Work/Study"],
+      "status": "past | present | possible",
+      "checkInDate": null
+    }
+  ],
+  "links": [
+    {
+      "fromRef": "n1",
+      "toRef": "n2",
+      "type": "supports | conflicts | led_to",
+      "reason": "One short sentence explaining the connection"
+    }
+  ]
+}
+
+Rules for coordinates:
+- x (time): -100 (long past) to 0 (now) to +100 (distant future / hypothetical)
+- y (impact): -100 (harmful) to 0 (neutral) to +100 (beneficial)
+- intensity: integer 1 to 10
+- domains: one or more from ["Finance", "Work/Study", "Family", "Friends"]
+- checkInDate: optional "YYYY-MM-DD" for future/possible plans, otherwise null`;
+
+const VALID_STATUSES: NodeStatus[] = ['past', 'present', 'possible', 'waiting', 'dropped'];
+const VALID_LINK_TYPES: LinkType[] = ['supports', 'conflicts', 'led_to'];
+
+function clamp(num: number, min: number, max: number, fallback = 0): number {
+  const n = Number(num);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function normalizeDomains(raw: unknown): Domain[] {
+  if (!Array.isArray(raw)) return ['Work/Study'];
+  const mapped: Domain[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const low = item.trim().toLowerCase();
+    let match: Domain | null = null;
+    if (DOMAIN_LIST.includes(item as Domain)) match = item as Domain;
+    else if (low.includes('finance') || low.includes('money') || low.includes('budget')) match = 'Finance';
+    else if (low.includes('work') || low.includes('study') || low.includes('job') || low.includes('career')) match = 'Work/Study';
+    else if (low.includes('family') || low.includes('partner') || low.includes('parent') || low.includes('home')) match = 'Family';
+    else if (low.includes('friend') || low.includes('social')) match = 'Friends';
+    if (match && !mapped.includes(match)) mapped.push(match);
+  }
+  return mapped.length > 0 ? mapped : ['Work/Study'];
+}
+
+/**
+ * Reliable clipboard copy helper that works on HTTPS, localhost, mobile browsers,
+ * and plain HTTP LAN URLs (where navigator.clipboard may be unavailable).
+ */
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to legacy textarea copy
+    }
+  }
+  if (typeof document === 'undefined') return false;
+  try {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.left = '-9999px';
+    area.style.top = '0';
+    document.body.appendChild(area);
+    area.focus();
+    area.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(area);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function tryParseStructuredJson(rawText: string): {
+  proposedNodes: ProposedNodeDraft[];
+  proposedLinks: ProposedLinkDraft[];
+} | null {
+  const fenced = rawText.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : rawText.trim();
+  const start = candidate.indexOf('{');
+  const end = candidate.lastIndexOf('}');
+  if (start === -1 || end <= start) return null;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(candidate.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+
+  const obj = parsed as Record<string, unknown>;
+  const rawNodes = Array.isArray(obj.nodes)
+    ? obj.nodes
+    : Array.isArray(obj.proposedNodes)
+      ? obj.proposedNodes
+      : null;
+  if (!rawNodes || rawNodes.length === 0) return null;
+
+  const proposedNodes: ProposedNodeDraft[] = [];
+  rawNodes.slice(0, 25).forEach((entry, idx) => {
+    if (!entry || typeof entry !== 'object') return;
+    const n = entry as Record<string, unknown>;
+    const tempId =
+      typeof n.tempId === 'string' && n.tempId.trim()
+        ? n.tempId.trim()
+        : typeof n.id === 'string' && n.id.trim()
+          ? n.id.trim()
+          : `json_tmp_${idx + 1}`;
+    const title =
+      typeof n.title === 'string' && n.title.trim()
+        ? n.title.trim().slice(0, 80)
+        : `Thought ${idx + 1}`;
+    const note = typeof n.note === 'string' ? n.note.trim().slice(0, 400) : '';
+    const x = clamp(n.x as number, -100, 100, 0);
+    const y = clamp(n.y as number, -100, 100, 0);
+    const emotion = normalizeEmotion(n.emotion, 'calm');
+    let secondaryEmotion: Emotion | null = null;
+    if (n.secondaryEmotion) {
+      const normSec = normalizeEmotion(n.secondaryEmotion, emotion);
+      if (normSec !== emotion) secondaryEmotion = normSec;
+    }
+    const intensity = clamp(n.intensity as number, 1, 10, 5);
+    const domains = normalizeDomains(n.domains);
+    const status: NodeStatus =
+      typeof n.status === 'string' && VALID_STATUSES.includes(n.status as NodeStatus)
+        ? (n.status as NodeStatus)
+        : x <= -15
+          ? 'past'
+          : x >= 15
+            ? 'possible'
+            : 'present';
+    const checkInDate =
+      typeof n.checkInDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(n.checkInDate.trim())
+        ? n.checkInDate.trim()
+        : null;
+
+    // Color is intentionally never stored on proposed nodes.
+    proposedNodes.push({
+      tempId,
+      title,
+      note,
+      x,
+      y,
+      emotion,
+      secondaryEmotion,
+      intensity,
+      domains,
+      status,
+      checkInDate,
+    });
+  });
+
+  if (proposedNodes.length === 0) return null;
+
+  const rawLinks = Array.isArray(obj.links)
+    ? obj.links
+    : Array.isArray(obj.proposedLinks)
+      ? obj.proposedLinks
+      : [];
+  const proposedLinks: ProposedLinkDraft[] = [];
+  for (const entry of rawLinks.slice(0, 40)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const l = entry as Record<string, unknown>;
+    const fromRef =
+      typeof l.fromRef === 'string' && l.fromRef.trim()
+        ? l.fromRef.trim()
+        : typeof l.fromId === 'string' && l.fromId.trim()
+          ? l.fromId.trim()
+          : '';
+    const toRef =
+      typeof l.toRef === 'string' && l.toRef.trim()
+        ? l.toRef.trim()
+        : typeof l.toId === 'string' && l.toId.trim()
+          ? l.toId.trim()
+          : '';
+    if (!fromRef || !toRef || fromRef === toRef) continue;
+    const type: LinkType =
+      typeof l.type === 'string' && VALID_LINK_TYPES.includes(l.type as LinkType)
+        ? (l.type as LinkType)
+        : 'supports';
+    const reason = typeof l.reason === 'string' ? l.reason.trim().slice(0, 220) : '';
+    proposedLinks.push({ fromRef, toRef, type, reason });
+  }
+
+  return { proposedNodes, proposedLinks };
 }
 
 function classifySingleLine(line: string, index: number, total: number, today: Date): ProposedNodeDraft {
@@ -27,7 +226,6 @@ function classifySingleLine(line: string, index: number, total: number, today: D
   const words = line.replace(/\s+/g, ' ').trim().split(' ').slice(0, 7).join(' ');
   const title = line.length > words.length ? `${words.replace(/[,.;:]+$/, '')}…` : words || 'New thought';
 
-  // Time (X) & status
   let x = 0;
   let status: NodeStatus = 'present';
   if (/\b(last\s+year|years?\s+ago|used\s+to|childhood|long\s+ago|graduated)\b/.test(lower)) {
@@ -47,11 +245,9 @@ function classifySingleLine(line: string, index: number, total: number, today: D
     status = 'possible';
   }
 
-  // Spread nodes slightly along X if several entries share the same region
   const spread = total > 1 ? ((index % 3) - 1) * 10 : 0;
   x = clamp(x + spread, -100, 100);
 
-  // Impact (Y)
   const posHits = (lower.match(/\b(great|better|happy|excited|grow|learn|freedom|save|saved|proud|helpful|good|calm|relief|opportunity|focus|dream|love|support|enjoy|thriving|steady|progress|marathon|rest)\b/g) || []).length;
   const negHits = (lower.match(/\b(hurt|bad|worse|burnout|burned|drain|toxic|debt|broke|stress|stressed|risk|scared|worry|worried|regret|lost|angry|frustrated|fight|conflict|exhausted|stuck|fear|lower\s+income|anxious)\b/g) || []).length;
   let y = 0;
@@ -59,7 +255,6 @@ function classifySingleLine(line: string, index: number, total: number, today: D
   else if (negHits > posHits) y = Math.max(-85, -25 - (negHits - posHits) * 18);
   else if (posHits > 0 && negHits > 0) y = 12;
 
-  // Emotion & secondary emotion
   const scores: Record<Emotion, number> = {
     joy: (lower.match(/\b(joy|excited|exciting|happy|thrilled|hope|hopeful|proud|love|fun|win|great|enjoy)\b/g) || []).length,
     sadness: (lower.match(/\b(sad|regret|miss|lonely|grief|disappointed|down|lost|burnout|burned)\b/g) || []).length,
@@ -71,7 +266,6 @@ function classifySingleLine(line: string, index: number, total: number, today: D
   const emotion: Emotion = ranked[0][1] > 0 ? ranked[0][0] : 'calm';
   const secondaryEmotion: Emotion | null = ranked[1][1] > 0 ? ranked[1][0] : null;
 
-  // Intensity (1 to 10)
   let intensity = 5;
   if (/\b(very|extremely|huge|massive|terrified|exhausted|obsessed|quit|life-changing|deeply)\b/.test(lower) || /!/.test(line)) {
     intensity = 8;
@@ -81,20 +275,11 @@ function classifySingleLine(line: string, index: number, total: number, today: D
     intensity = 3;
   }
 
-  // Domains
   const domains: Domain[] = [];
-  if (/\b(money|budget|salary|pay|rent|debt|savings|save|saved|invest|finance|financial|runway|cost|income|buy|afford)\b/.test(lower)) {
-    domains.push('Finance');
-  }
-  if (/\b(job|work|career|boss|app|startup|project|study|school|exam|degree|college|client|business|office|agency|focus|learn|course|freelance)\b/.test(lower)) {
-    domains.push('Work/Study');
-  }
-  if (/\b(family|mom|dad|mother|father|sister|brother|partner|spouse|wife|husband|kid|child|parent|home)\b/.test(lower)) {
-    domains.push('Family');
-  }
-  if (/\b(friend|friends|dinner|party|social|hangout|crew|buddy|roommate|community|travel)\b/.test(lower)) {
-    domains.push('Friends');
-  }
+  if (/\b(money|budget|salary|pay|rent|debt|savings|save|saved|invest|finance|financial|runway|cost|income|buy|afford)\b/.test(lower)) domains.push('Finance');
+  if (/\b(job|work|career|boss|app|startup|project|study|school|exam|degree|college|client|business|office|agency|focus|learn|course|freelance)\b/.test(lower)) domains.push('Work/Study');
+  if (/\b(family|mom|dad|mother|father|sister|brother|partner|spouse|wife|husband|kid|child|parent|home)\b/.test(lower)) domains.push('Family');
+  if (/\b(friend|friends|dinner|party|social|hangout|crew|buddy|roommate|community|travel)\b/.test(lower)) domains.push('Friends');
   if (domains.length === 0) domains.push('Work/Study');
 
   return {
@@ -113,8 +298,8 @@ function classifySingleLine(line: string, index: number, total: number, today: D
 }
 
 /**
- * Pure client-side extractor for static builds (e.g. GitHub Pages with no Node server running).
- * Keeps 100% of pasted text local in the browser and always omits any stored `color` field.
+ * Pure client-side extractor supporting both structured ```json``` AI responses
+ * (from ChatGPT, Claude, or Gemini) and plain bullet lists / sentences.
  */
 export function extractConstellationLocally(
   rawText: string,
@@ -131,6 +316,18 @@ export function extractConstellationLocally(
       reply: '',
       proposedNodes: [],
       proposedLinks: [],
+    };
+  }
+
+  // First try structured JSON imported directly from ChatGPT / Claude / Gemini
+  const jsonResult = tryParseStructuredJson(rawText);
+  if (jsonResult) {
+    const { proposedNodes, proposedLinks } = jsonResult;
+    return {
+      safetyStop: false,
+      reply: `Imported structured AI reply: found ${proposedNodes.length} thought${proposedNodes.length === 1 ? '' : 's'}${proposedLinks.length > 0 ? ` and ${proposedLinks.length} link${proposedLinks.length === 1 ? '' : 's'}` : ''}. Review them below, uncheck anything that feels off, and click Add selected to constellation.`,
+      proposedNodes,
+      proposedLinks,
     };
   }
 
@@ -167,7 +364,7 @@ export function extractConstellationLocally(
   const reply =
     proposedNodes.length > 0
       ? `Processed locally in your browser: found ${proposedNodes.length} thought${proposedNodes.length === 1 ? '' : 's'}${proposedLinks.length > 0 ? ` and ${proposedLinks.length} suggested link${proposedLinks.length === 1 ? '' : 's'}` : ''}. Uncheck anything you don't want, then add the rest to your 3D graph.`
-      : 'Paste a few bullet points or short sentences about your past events, current work, goals, or worries so I can extract them locally into your constellation.';
+      : 'Tap Copy prompt above, paste it into ChatGPT / Claude / Gemini, and paste the reply here (JSON or bullet points) to fill your constellation.';
 
   return { safetyStop: false, reply, proposedNodes, proposedLinks };
 }

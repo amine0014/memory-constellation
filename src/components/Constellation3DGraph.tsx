@@ -69,6 +69,7 @@ interface Constellation3DGraphProps {
   selectedNodeId: string | null;
   highlightedClusterNodeIds: string[];
   viewMode: ViewMode;
+  drawerOpen?: boolean;
   onChangeViewMode: (mode: ViewMode) => void;
   onSelectNode: (nodeId: string) => void;
   onClearSelection?: () => void;
@@ -169,6 +170,7 @@ export function Constellation3DGraph({
   selectedNodeId,
   highlightedClusterNodeIds,
   viewMode,
+  drawerOpen = false,
   onChangeViewMode,
   onSelectNode,
   onClearSelection,
@@ -1082,8 +1084,8 @@ export function Constellation3DGraph({
         );
       })()}
 
-      {/* Subtle empty state */}
-      {totalNodeCount === 0 && (
+      {/* Subtle empty state (hidden when a drawer is open so it never overlaps) */}
+      {totalNodeCount === 0 && !drawerOpen && (
         <div className="graph-empty-overlay">
           <div className="graph-empty-card">
             <Compass size={26} color="#a1a1aa" aria-hidden="true" style={{ marginBottom: 6 }} />

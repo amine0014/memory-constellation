@@ -24,7 +24,11 @@ import type {
   ProposedNodeDraft,
 } from '../types/constellation';
 import { detectCrisisText } from '../utils/safety';
-import { MEMORY_EXPORT_PROMPT, extractConstellationLocally } from '../utils/localExtractor';
+import {
+  MEMORY_EXPORT_PROMPT,
+  copyTextToClipboard,
+  extractConstellationLocally,
+} from '../utils/localExtractor';
 import { CrisisBanner } from './CrisisBanner';
 
 const PROVIDER_OPTIONS: Array<{
@@ -201,12 +205,10 @@ export function AIChatPanel({
   };
 
   const handleCopyPrompt = async () => {
-    try {
-      await navigator.clipboard.writeText(MEMORY_EXPORT_PROMPT);
-      setCopiedPrompt(true);
-      window.setTimeout(() => setCopiedPrompt(false), 2000);
-    } catch {
-      setCopiedPrompt(false);
+    const ok = await copyTextToClipboard(MEMORY_EXPORT_PROMPT);
+    setCopiedPrompt(ok);
+    if (ok) {
+      window.setTimeout(() => setCopiedPrompt(false), 2200);
     }
   };
 
@@ -448,7 +450,7 @@ export function AIChatPanel({
           </button>
         </div>
 
-        {/* Permission toggles */}
+        {/* Permission toggles + prominent Copy AI Prompt action */}
         <div className="chat-access-row">
           <label className={`chip ${allowReadMap ? 'active' : ''}`} style={{ cursor: 'pointer', fontSize: 11 }}>
             <input
@@ -458,7 +460,7 @@ export function AIChatPanel({
               style={{ margin: 0 }}
             />
             <Eye size={11} aria-hidden="true" />
-            Read my map ({nodes.length})
+            Read ({nodes.length})
           </label>
           <label className={`chip ${allowFillMap ? 'active' : ''}`} style={{ cursor: 'pointer', fontSize: 11 }}>
             <input
@@ -468,16 +470,28 @@ export function AIChatPanel({
               style={{ margin: 0 }}
             />
             <Wand2 size={11} aria-hidden="true" />
-            Fill my map
+            Fill map
           </label>
           <button
             type="button"
-            className={`btn btn-ghost btn-sm ${showMemoryHelper ? 'active' : ''}`}
+            className="btn btn-sm"
             style={{ fontSize: 11, marginLeft: 'auto' }}
+            onClick={() => void handleCopyPrompt()}
+            title="Copy prompt to paste into ChatGPT, Claude, or Gemini"
+          >
+            {copiedPrompt ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
+            {copiedPrompt ? 'Copied!' : 'Copy AI prompt'}
+          </button>
+        </div>
+        <div style={{ marginTop: 5, display: 'flex', justifyContent: 'flex-end' }}>
+          <button
+            type="button"
+            className={`btn btn-ghost btn-sm ${showMemoryHelper ? 'active' : ''}`}
+            style={{ fontSize: 10.5, padding: '2px 6px' }}
             onClick={() => setShowMemoryHelper((s) => !s)}
           >
-            <Sparkles size={11} aria-hidden="true" />
-            Import AI memory
+            <Sparkles size={10} aria-hidden="true" />
+            {showMemoryHelper ? 'Hide prompt preview' : 'Preview prompt'}
           </button>
         </div>
       </div>
@@ -617,14 +631,27 @@ export function AIChatPanel({
       {/* Message stream */}
       <div className="chat-messages">
         {messages.length === 0 && (
-          <div className="chat-empty">
-            <p style={{ margin: '0 0 6px', fontWeight: 600, color: 'var(--text-primary)' }}>
-              Talk through your constellation
-            </p>
-            <p className="section-muted">
-              Ask questions about your map, explore trade-offs, or paste a summary of what Claude, ChatGPT, or
-              Gemini knows about you so I can propose new nodes and links.
-            </p>
+          <div className="chat-empty" style={{ display: 'grid', gap: 9 }}>
+            <div>
+              <p style={{ margin: '0 0 4px', fontWeight: 600, color: 'var(--text-primary)' }}>
+                Get thoughts from your AI
+              </p>
+              <p className="section-muted" style={{ lineHeight: 1.5 }}>
+                1. Copy the prompt below<br />
+                2. Paste it into ChatGPT, Claude, or Gemini<br />
+                3. Paste the reply below &amp; hit <strong>Send</strong>
+              </p>
+            </div>
+            <div>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => void handleCopyPrompt()}
+              >
+                {copiedPrompt ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                {copiedPrompt ? 'Copied! Now paste into your AI' : 'Copy prompt for ChatGPT / Claude / Gemini'}
+              </button>
+            </div>
           </div>
         )}
 
