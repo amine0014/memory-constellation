@@ -431,7 +431,7 @@ export default function App() {
               </button>
             </div>
 
-            <div className="drawer-scroll">
+            <div className={`drawer-scroll ${activeDrawer === 'chat' ? 'drawer-scroll-chat' : ''}`}>
               {activeDrawer === 'chat' ? (
                 <AIChatPanel
                   aiStatus={aiStatus}

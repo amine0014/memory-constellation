@@ -549,6 +549,11 @@
   gap: 12px;
 }
 
+.drawer-scroll.drawer-scroll-chat {
+  overflow: hidden;
+  padding-bottom: 12px;
+}
+
 /* Empty state centered over 3D canvas */
 .graph-empty-overlay {
   position: absolute;
@@ -1074,7 +1079,9 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  min-height: 100%;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
 }
 
 .chat-access-row {
@@ -1100,10 +1107,12 @@
 
 .chat-messages {
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  min-height: 140px;
+  padding-right: 2px;
 }
 
 .chat-empty {
@@ -1122,6 +1131,9 @@
   border: 1px solid var(--border-subtle);
   display: grid;
   gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .chat-bubble.user {
@@ -1161,15 +1173,12 @@
 }
 
 .chat-composer {
-  position: sticky;
-  bottom: 0;
-  z-index: 4;
+  flex-shrink: 0;
   display: grid;
   gap: 7px;
-  padding: 9px 0 2px;
-  background: rgba(20, 20, 24, 0.96);
+  padding-top: 9px;
+  background: transparent;
   border-top: 1px solid var(--border-subtle);
-  margin-top: auto;
 }
 
 /* Mid-tablet / laptop header protection */
