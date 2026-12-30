@@ -51,20 +51,22 @@ Rules for coordinates:
 const VALID_STATUSES: NodeStatus[] = ['past', 'present', 'possible', 'waiting', 'dropped'];
 const VALID_LINK_TYPES: LinkType[] = ['supports', 'conflicts', 'led_to'];
 
-function clamp(num: number, min: number, max: number, fallback = 0): number {
+function clamp(num: unknown, min: number, max: number, fallback = 0): number {
   const n = Number(num);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, Math.round(n)));
 }
 
 function normalizeDomains(raw: unknown): Domain[] {
-  if (!Array.isArray(raw)) return ['Work/Study'];
+  const list = Array.isArray(raw) ? raw : typeof raw === 'string' && raw.trim() ? raw.split(/[,;&]+/) : [];
+  if (list.length === 0) return ['Work/Study'];
   const mapped: Domain[] = [];
-  for (const item of raw) {
+  for (const item of list) {
     if (typeof item !== 'string') continue;
-    const low = item.trim().toLowerCase();
+    const trimmed = item.trim();
+    const low = trimmed.toLowerCase();
     let match: Domain | null = null;
-    if (DOMAIN_LIST.includes(item as Domain)) match = item as Domain;
+    if (DOMAIN_LIST.includes(trimmed as Domain)) match = trimmed as Domain;
     else if (low.includes('finance') || low.includes('money') || low.includes('budget')) match = 'Finance';
     else if (low.includes('work') || low.includes('study') || low.includes('job') || low.includes('career')) match = 'Work/Study';
     else if (low.includes('family') || low.includes('partner') || low.includes('parent') || low.includes('home')) match = 'Family';
@@ -72,6 +74,124 @@ function normalizeDomains(raw: unknown): Domain[] {
     if (match && !mapped.includes(match)) mapped.push(match);
   }
   return mapped.length > 0 ? mapped : ['Work/Study'];
+}
+
+/**
+ * Strips invisible characters, normalizes mobile smart quotes, strips comments
+ * outside quoted strings, and removes trailing commas before `}` or `]`.
+ */
+export function normalizeMessyJsonText(rawText: string): string {
+  const cleaned = rawText
+    .replace(/^\uFEFF/, '')
+    .replace(/[\u200B-\u200D]/g, '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/[\u201C\u201D\u201E\u201F]/g, '"')
+    .replace(/[\u2018\u2019\u201A\u201B]/g, "'");
+
+  // Strip // and /* */ comments only outside JSON string literals
+  let out = '';
+  let inString = false;
+  let escape = false;
+  for (let i = 0; i < cleaned.length; i += 1) {
+    const ch = cleaned[i];
+    const next = cleaned[i + 1];
+    if (inString) {
+      out += ch;
+      if (escape) escape = false;
+      else if (ch === '\\') escape = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < cleaned.length && cleaned[i] !== '\n') i += 1;
+      if (i < cleaned.length) out += '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < cleaned.length && !(cleaned[i] === '*' && cleaned[i + 1] === '/')) i += 1;
+      i += 1;
+      continue;
+    }
+    out += ch;
+  }
+
+  // Remove trailing commas before closing brace/bracket
+  return out.replace(/,\s*([}\]])/g, '$1').trim();
+}
+
+function findBalancedCandidates(text: string): string[] {
+  const results: string[] = [];
+  let inString = false;
+  let escape = false;
+  const stack: string[] = [];
+  let start = -1;
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escape) escape = false;
+      else if (ch === '\\') escape = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{' || ch === '[') {
+      if (stack.length === 0) start = i;
+      stack.push(ch);
+    } else if (ch === '}' || ch === ']') {
+      const open = stack[stack.length - 1];
+      if ((open === '{' && ch === '}') || (open === '[' && ch === ']')) {
+        stack.pop();
+        if (stack.length === 0 && start !== -1) {
+          results.push(text.slice(start, i + 1));
+          start = -1;
+        }
+      }
+    }
+  }
+  return results;
+}
+
+export function repairAndParseJsonCandidates(rawText: string): unknown[] {
+  const candidates: string[] = [];
+
+  // 1. Scan ALL fenced code blocks first (mobile AI replies sometimes contain multiple blocks)
+  const fenceRegex = /```(?:json|js|javascript)?\s*([\s\S]*?)```/gi;
+  let match: RegExpExecArray | null;
+  while ((match = fenceRegex.exec(rawText)) !== null) {
+    if (match[1]?.trim()) {
+      candidates.push(normalizeMessyJsonText(match[1]));
+    }
+  }
+
+  // 2. Also include balanced {...} / [...] blocks from the normalized text
+  const normalized = normalizeMessyJsonText(rawText);
+  candidates.push(normalized);
+  for (const bal of findBalancedCandidates(normalized)) {
+    candidates.push(bal);
+  }
+
+  const parsedValues: unknown[] = [];
+  const seen = new Set<string>();
+  for (const c of candidates) {
+    if (!c || seen.has(c)) continue;
+    seen.add(c);
+    try {
+      parsedValues.push(JSON.parse(c));
+    } catch {
+      // Keep scanning other candidates
+    }
+  }
+  return parsedValues;
 }
 
 /**
@@ -122,65 +242,54 @@ export async function readTextFromClipboard(): Promise<string | null> {
   }
 }
 
-/**
- * Returns true if the text contains a valid structured Memory Constellation JSON object
- * (bare or wrapped in ```json``` fences) with at least one node.
- */
-export function hasStructuredAiJson(rawText: string): boolean {
-  return tryParseStructuredJson(rawText) !== null;
-}
-
-function tryParseStructuredJson(rawText: string): {
+function mapParsedPayload(parsed: unknown): {
   proposedNodes: ProposedNodeDraft[];
   proposedLinks: ProposedLinkDraft[];
 } | null {
-  const fenced = rawText.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenced ? fenced[1].trim() : rawText.trim();
-  const start = candidate.indexOf('{');
-  const end = candidate.lastIndexOf('}');
-  if (start === -1 || end <= start) return null;
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(candidate.slice(start, end + 1));
-  } catch {
-    return null;
-  }
   if (!parsed || typeof parsed !== 'object') return null;
 
-  const obj = parsed as Record<string, unknown>;
-  const rawNodes = Array.isArray(obj.nodes)
-    ? obj.nodes
-    : Array.isArray(obj.proposedNodes)
-      ? obj.proposedNodes
-      : null;
+  let rawNodes: unknown[] | null = null;
+  let rawLinks: unknown[] = [];
+
+  if (Array.isArray(parsed)) {
+    // Support top-level array format: [ { "title": ... }, ... ]
+    rawNodes = parsed;
+  } else {
+    const obj = parsed as Record<string, unknown>;
+    if (Array.isArray(obj.nodes)) rawNodes = obj.nodes;
+    else if (Array.isArray(obj.proposedNodes)) rawNodes = obj.proposedNodes;
+    if (Array.isArray(obj.links)) rawLinks = obj.links;
+    else if (Array.isArray(obj.proposedLinks)) rawLinks = obj.proposedLinks;
+  }
+
   if (!rawNodes || rawNodes.length === 0) return null;
 
   const proposedNodes: ProposedNodeDraft[] = [];
   rawNodes.slice(0, 25).forEach((entry, idx) => {
     if (!entry || typeof entry !== 'object') return;
     const n = entry as Record<string, unknown>;
+    const rawTitle = n.title ?? n.name ?? n.label;
+    if (typeof rawTitle !== 'string' || !rawTitle.trim()) return;
+
     const tempId =
       typeof n.tempId === 'string' && n.tempId.trim()
         ? n.tempId.trim()
         : typeof n.id === 'string' && n.id.trim()
           ? n.id.trim()
           : `json_tmp_${idx + 1}`;
-    const title =
-      typeof n.title === 'string' && n.title.trim()
-        ? n.title.trim().slice(0, 80)
-        : `Thought ${idx + 1}`;
-    const note = typeof n.note === 'string' ? n.note.trim().slice(0, 400) : '';
-    const x = clamp(n.x as number, -100, 100, 0);
-    const y = clamp(n.y as number, -100, 100, 0);
-    const emotion = normalizeEmotion(n.emotion, 'calm');
+    const title = rawTitle.trim().slice(0, 80);
+    const rawNote = n.note ?? n.description ?? n.summary;
+    const note = typeof rawNote === 'string' ? rawNote.trim().slice(0, 400) : '';
+    const x = clamp(n.x ?? n.time, -100, 100, 0);
+    const y = clamp(n.y ?? n.impact, -100, 100, 0);
+    const emotion = normalizeEmotion(n.emotion ?? n.feeling, 'calm');
     let secondaryEmotion: Emotion | null = null;
     if (n.secondaryEmotion) {
       const normSec = normalizeEmotion(n.secondaryEmotion, emotion);
       if (normSec !== emotion) secondaryEmotion = normSec;
     }
-    const intensity = clamp(n.intensity as number, 1, 10, 5);
-    const domains = normalizeDomains(n.domains);
+    const intensity = clamp(n.intensity ?? n.strength, 1, 10, 5);
+    const domains = normalizeDomains(n.domains ?? n.domain);
     const status: NodeStatus =
       typeof n.status === 'string' && VALID_STATUSES.includes(n.status as NodeStatus)
         ? (n.status as NodeStatus)
@@ -212,27 +321,14 @@ function tryParseStructuredJson(rawText: string): {
 
   if (proposedNodes.length === 0) return null;
 
-  const rawLinks = Array.isArray(obj.links)
-    ? obj.links
-    : Array.isArray(obj.proposedLinks)
-      ? obj.proposedLinks
-      : [];
   const proposedLinks: ProposedLinkDraft[] = [];
   for (const entry of rawLinks.slice(0, 40)) {
     if (!entry || typeof entry !== 'object') continue;
     const l = entry as Record<string, unknown>;
-    const fromRef =
-      typeof l.fromRef === 'string' && l.fromRef.trim()
-        ? l.fromRef.trim()
-        : typeof l.fromId === 'string' && l.fromId.trim()
-          ? l.fromId.trim()
-          : '';
-    const toRef =
-      typeof l.toRef === 'string' && l.toRef.trim()
-        ? l.toRef.trim()
-        : typeof l.toId === 'string' && l.toId.trim()
-          ? l.toId.trim()
-          : '';
+    const rawFrom = l.fromRef ?? l.fromId ?? l.from;
+    const rawTo = l.toRef ?? l.toId ?? l.to;
+    const fromRef = typeof rawFrom === 'string' ? rawFrom.trim() : '';
+    const toRef = typeof rawTo === 'string' ? rawTo.trim() : '';
     if (!fromRef || !toRef || fromRef === toRef) continue;
     const type: LinkType =
       typeof l.type === 'string' && VALID_LINK_TYPES.includes(l.type as LinkType)
@@ -243,6 +339,46 @@ function tryParseStructuredJson(rawText: string): {
   }
 
   return { proposedNodes, proposedLinks };
+}
+
+function tryParseStructuredJson(rawText: string): {
+  proposedNodes: ProposedNodeDraft[];
+  proposedLinks: ProposedLinkDraft[];
+} | null {
+  const parsedValues = repairAndParseJsonCandidates(rawText);
+  for (const val of parsedValues) {
+    const mapped = mapParsedPayload(val);
+    if (mapped) return mapped;
+  }
+  return null;
+}
+
+/**
+ * Returns true if the text contains a valid structured Memory Constellation JSON object
+ * or array (handles smart quotes, comments, trailing commas, and ```json``` fences).
+ */
+export function hasStructuredAiJson(rawText: string): boolean {
+  return tryParseStructuredJson(rawText) !== null;
+}
+
+export function parseAiJsonWithDiagnostics(rawText: string):
+  | { ok: true; proposedNodes: ProposedNodeDraft[]; proposedLinks: ProposedLinkDraft[] }
+  | { ok: false; reason: string } {
+  const trimmed = rawText.trim();
+  if (!trimmed) return { ok: false, reason: 'Nothing pasted yet.' };
+  const result = tryParseStructuredJson(trimmed);
+  if (result) return { ok: true, ...result };
+  if (trimmed.includes('{') || trimmed.includes('[')) {
+    return {
+      ok: false,
+      reason:
+        'That JSON looks incomplete or missing a "nodes" array with "title" fields. Try copying the full reply from your AI again.',
+    };
+  }
+  return {
+    ok: false,
+    reason: 'No JSON block found yet. Use "1. Copy prompt" in your AI app, or write 2–5 short bullet points.',
+  };
 }
 
 function classifySingleLine(line: string, index: number, total: number, today: Date): ProposedNodeDraft {
@@ -322,8 +458,8 @@ function classifySingleLine(line: string, index: number, total: number, today: D
 }
 
 /**
- * Pure client-side extractor supporting both structured ```json``` AI responses
- * (from ChatGPT, Claude, or Gemini) and plain bullet lists / sentences.
+ * Pure client-side extractor supporting messy structured JSON AI replies
+ * (from ChatGPT, Claude, or Gemini on mobile/desktop) and plain bullet lists / sentences.
  */
 export function extractConstellationLocally(
   rawText: string,
@@ -343,7 +479,6 @@ export function extractConstellationLocally(
     };
   }
 
-  // First try structured JSON imported directly from ChatGPT / Claude / Gemini
   const jsonResult = tryParseStructuredJson(rawText);
   if (jsonResult) {
     const { proposedNodes, proposedLinks } = jsonResult;

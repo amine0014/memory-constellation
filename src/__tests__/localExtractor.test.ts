@@ -73,4 +73,36 @@ describe('extractConstellationLocally', () => {
     expect(hasStructuredAiJson(aiReply)).toBe(true);
     expect(hasStructuredAiJson('just a normal chat message')).toBe(false);
   });
+
+  it('repairs messy mobile AI JSON (smart quotes, comments, trailing commas, aliases, top-level arrays)', () => {
+    const messy = [
+      'Sure! Here is your map {based on our chats}:',
+      '```json',
+      '{',
+      '  // past milestone',
+      '  “nodes”: [',
+      '    { “id”: “a”, “name”: “Moved city”, “description”: “Fresh start”, “time”: -40, “impact”: 55, “feeling”: “calm”, “strength”: 7, “domain”: “Family, Work/Study”, },',
+      '    { “id”: “b”, “title”: “Build portfolio”, “x”: 35, “y”: 65, “emotion”: “excitement”, “domains”: [“Work/Study”], },',
+      '  ],',
+      '  “links”: [',
+      '    { “from”: “a”, “to”: “b”, “type”: “led_to”, “reason”: “New energy”, },',
+      '  ],',
+      '}',
+      '```',
+    ].join('\n');
+
+    const res = extractConstellationLocally(messy);
+    expect(res.safetyStop).toBe(false);
+    expect(res.proposedNodes).toHaveLength(2);
+    expect(res.proposedNodes[0].title).toBe('Moved city');
+    expect(res.proposedNodes[0].domains).toEqual(['Family', 'Work/Study']);
+    expect(res.proposedNodes[1].emotion).toBe('joy');
+    expect(res.proposedLinks).toHaveLength(1);
+    expect(res.proposedLinks[0].fromRef).toBe('a');
+
+    // Also accept top-level JSON array
+    const arr = extractConstellationLocally('[{"title":"Solo goal","x":50,"y":60,"emotion":"joy","intensity":7}]');
+    expect(arr.proposedNodes).toHaveLength(1);
+    expect(arr.proposedNodes[0].title).toBe('Solo goal');
+  });
 });

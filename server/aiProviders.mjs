@@ -897,35 +897,72 @@ export async function buildCheckInQuestion({ node, outcome, config }) {
   }
 }
 
+function normalizeMessyJson(rawText) {
+  return rawText
+    .replace(/^\uFEFF/, '')
+    .replace(/[\u200B-\u200D]/g, '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/[\u201C\u201D\u201E\u201F]/g, '"')
+    .replace(/[\u2018\u2019\u201A\u201B]/g, "'")
+    .replace(/,\s*([}\]])/g, '$1')
+    .trim();
+}
+
 function tryExtractStructuredChatJson(rawText) {
-  try {
-    const parsed = extractJsonObject(rawText);
-    const rawNodes = Array.isArray(parsed?.nodes)
-      ? parsed.nodes
-      : Array.isArray(parsed?.proposedNodes)
-        ? parsed.proposedNodes
-        : null;
-    if (!rawNodes || rawNodes.length === 0) return null;
-    const proposedNodes = rawNodes
-      .slice(0, 25)
-      .map((n, i) => sanitizeProposedNode({ ...n, tempId: n?.tempId || n?.id || `json_tmp_${i + 1}` }, i));
-    const rawLinks = Array.isArray(parsed?.links)
-      ? parsed.links
-      : Array.isArray(parsed?.proposedLinks)
-        ? parsed.proposedLinks
-        : [];
-    const proposedLinks = sanitizeProposedLinks(
-      rawLinks.map((l) => ({
-        fromRef: l?.fromRef || l?.fromId || '',
-        toRef: l?.toRef || l?.toId || '',
-        type: l?.type,
-        reason: l?.reason,
-      })),
-    );
-    return { proposedNodes, proposedLinks };
-  } catch {
-    return null;
+  const candidates = [];
+  const fenceRegex = /```(?:json|js|javascript)?\s*([\s\S]*?)```/gi;
+  let m;
+  while ((m = fenceRegex.exec(rawText)) !== null) {
+    if (m[1]?.trim()) candidates.push(normalizeMessyJson(m[1]));
   }
+  candidates.push(normalizeMessyJson(rawText));
+
+  for (const cand of candidates) {
+    try {
+      const parsed = JSON.parse(cand);
+      const rawNodes = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.nodes)
+          ? parsed.nodes
+          : Array.isArray(parsed?.proposedNodes)
+            ? parsed.proposedNodes
+            : null;
+      if (!rawNodes || rawNodes.length === 0) continue;
+      const proposedNodes = rawNodes
+        .slice(0, 25)
+        .map((n, i) =>
+          sanitizeProposedNode(
+            {
+              ...n,
+              title: n?.title || n?.name || n?.label,
+              note: n?.note || n?.description || n?.summary || '',
+              x: n?.x ?? n?.time,
+              y: n?.y ?? n?.impact,
+              domains: n?.domains ?? (typeof n?.domain === 'string' ? [n.domain] : undefined),
+              tempId: n?.tempId || n?.id || `json_tmp_${i + 1}`,
+            },
+            i,
+          ),
+        );
+      const rawLinks = Array.isArray(parsed?.links)
+        ? parsed.links
+        : Array.isArray(parsed?.proposedLinks)
+          ? parsed.proposedLinks
+          : [];
+      const proposedLinks = sanitizeProposedLinks(
+        rawLinks.map((l) => ({
+          fromRef: l?.fromRef || l?.fromId || l?.from || '',
+          toRef: l?.toRef || l?.toId || l?.to || '',
+          type: l?.type,
+          reason: l?.reason,
+        })),
+      );
+      return { proposedNodes, proposedLinks };
+    } catch {
+      // Keep scanning other candidates
+    }
+  }
+  return null;
 }
 
 function buildDemoChatResponse({ messages, nodes, allowReadMap, allowFillMap, today }) {

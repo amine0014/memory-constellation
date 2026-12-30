@@ -25,6 +25,7 @@ import {
   copyTextToClipboard,
   extractConstellationLocally,
   hasStructuredAiJson,
+  parseAiJsonWithDiagnostics,
   readTextFromClipboard,
 } from '../utils/localExtractor';
 import { detectCrisisText } from '../utils/safety';
@@ -84,6 +85,7 @@ export function WelcomeAiModal({
   const [cfgMessage, setCfgMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [showApiSection, setShowApiSection] = useState(false);
   const [pasteHint, setPasteHint] = useState<string | null>(null);
   const [memoryText, setMemoryText] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
@@ -96,7 +98,15 @@ export function WelcomeAiModal({
   const [checkedLinks, setCheckedLinks] = useState<Set<number>>(new Set());
 
   const memoryInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const reviewRef = useRef<HTMLDivElement | null>(null);
   const activeMeta = PROVIDER_CARDS.find((p) => p.id === selectedProvider) || PROVIDER_CARDS[0];
+
+  const revealReviewCard = () => {
+    memoryInputRef.current?.blur();
+    window.setTimeout(() => {
+      reviewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 60);
+  };
 
   const applyLocalPreview = (text: string): boolean => {
     const local = extractConstellationLocally(text);
@@ -111,6 +121,7 @@ export function WelcomeAiModal({
     setProposedLinks(local.proposedLinks);
     setCheckedNodes(new Set(local.proposedNodes.map((n) => n.tempId)));
     setCheckedLinks(new Set(local.proposedLinks.map((_, i) => i)));
+    revealReviewCard();
     return true;
   };
 
@@ -187,7 +198,20 @@ export function WelcomeAiModal({
     setMemoryText(text);
     const ok = applyLocalPreview(text);
     if (!ok) {
-      setGenError('Could not find distinct thoughts in clipboard text yet. Try copying the JSON reply from your AI.');
+      const diag = parseAiJsonWithDiagnostics(text);
+      setGenError(diag.ok ? null : diag.reason);
+    }
+  };
+
+  const handleMemoryPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = e.clipboardData?.getData('text');
+    if (!pasted) return;
+    setGenError(null);
+    setPasteHint(null);
+    if (hasStructuredAiJson(pasted)) {
+      e.preventDefault();
+      setMemoryText(pasted);
+      applyLocalPreview(pasted);
     }
   };
 
@@ -195,7 +219,7 @@ export function WelcomeAiModal({
     setMemoryText(value);
     setGenError(null);
     setPasteHint(null);
-    // Auto-import immediately as soon as structured AI JSON is pasted!
+    // Auto-import immediately as soon as structured AI JSON is pasted/entered!
     if (hasStructuredAiJson(value)) {
       applyLocalPreview(value);
     }
@@ -314,6 +338,7 @@ export function WelcomeAiModal({
                 className="textarea"
                 rows={3}
                 value={memoryText}
+                onPaste={handleMemoryPaste}
                 onChange={(e) => handleMemoryTextChange(e.target.value)}
                 placeholder="Or paste your AI's JSON reply right here (it auto-imports)…"
               />
@@ -330,17 +355,29 @@ export function WelcomeAiModal({
                     onClick={() => void handleGenerate()}
                   >
                     {isGenerating ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />}
-                    Generate my constellation
+                    Import pasted text
                   </button>
                 </div>
               )}
 
               {proposedNodes.length > 0 && (
-                <div className="proposal-card">
-                  <strong style={{ fontSize: 12 }}>
-                    Ready to add ({proposedNodes.length} node{proposedNodes.length === 1 ? '' : 's'}
-                    {proposedLinks.length > 0 ? `, ${proposedLinks.length} link${proposedLinks.length === 1 ? '' : 's'}` : ''})
-                  </strong>
+                <div ref={reviewRef} className="proposal-card" style={{ borderColor: 'rgba(34, 197, 94, 0.55)' }}>
+                  <div className="row-between">
+                    <strong style={{ fontSize: 12.5, color: '#bbf7d0' }}>
+                      ✓ Ready to add ({proposedNodes.length} node{proposedNodes.length === 1 ? '' : 's'}
+                      {proposedLinks.length > 0 ? `, ${proposedLinks.length} link${proposedLinks.length === 1 ? '' : 's'}` : ''})
+                    </strong>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={checkedNodes.size === 0}
+                    onClick={handleConfirmAdd}
+                  >
+                    <Check size={13} />
+                    Add selected &amp; enter 3D graph
+                  </button>
 
                   {proposedNodes.map((n) => (
                     <label key={n.tempId} className="proposal-row">
@@ -397,33 +434,35 @@ export function WelcomeAiModal({
                       </span>
                     </label>
                   ))}
-
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    disabled={checkedNodes.size === 0}
-                    onClick={handleConfirmAdd}
-                  >
-                    <Check size={13} />
-                    Add selected &amp; enter 3D graph
-                  </button>
                 </div>
               )}
             </div>
 
-            {/* Step 2: Optional 1-paste live API key connection */}
+            {/* Step 2: Optional 1-paste live API key connection (collapsed by default for clean mobile UI) */}
             <div className="card" style={{ display: 'grid', gap: 9 }}>
-              <div className="row-between">
-                <strong style={{ fontSize: 12.5 }}>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                style={{ justifyContent: 'space-between', padding: '2px 0', width: '100%' }}
+                aria-expanded={showApiSection}
+                onClick={() => setShowApiSection((s) => !s)}
+              >
+                <span style={{ fontSize: 12.5, fontWeight: 600 }}>
                   <Plug size={13} style={{ verticalAlign: 'middle', marginRight: 5 }} aria-hidden="true" />
-                  2. Or connect a live API key (optional)
-                </strong>
-                <span className="section-muted" style={{ fontSize: 10.5 }}>
-                  {localServerOnline ? 'Stored on local server' : 'Session-only in RAM'}
+                  Have an API key? Connect Gemini / ChatGPT / Claude
                 </span>
-              </div>
+                {showApiSection ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+              </button>
 
-              <div className="pill-grid" role="group" aria-label="Choose AI provider">
+              {showApiSection && (
+                <>
+                  <div className="row-between">
+                    <span className="section-muted" style={{ fontSize: 10.5 }}>
+                      {localServerOnline ? 'Stored on local server' : 'Session-only in RAM (never saved to storage)'}
+                    </span>
+                  </div>
+
+                  <div className="pill-grid" role="group" aria-label="Choose AI provider">
                 {PROVIDER_CARDS.map((p) => (
                   <button
                     key={p.id}
@@ -523,6 +562,8 @@ export function WelcomeAiModal({
                       </span>
                     )}
                   </div>
+                </>
+              )}
                 </>
               )}
             </div>

@@ -33,6 +33,7 @@ import {
   copyTextToClipboard,
   extractConstellationLocally,
   hasStructuredAiJson,
+  parseAiJsonWithDiagnostics,
   readTextFromClipboard,
 } from '../utils/localExtractor';
 import { CrisisBanner } from './CrisisBanner';
@@ -212,6 +213,10 @@ export function AIChatPanel({
     lastAutoImportRef.current = { text: rawText, at: nowMs };
     setInput('');
     setChatError(null);
+    composerRef.current?.blur();
+    window.setTimeout(() => {
+      endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }, 60);
     return true;
   };
 
@@ -224,7 +229,9 @@ export function AIChatPanel({
       return;
     }
     if (!importJsonIntoChat(text)) {
+      const diag = parseAiJsonWithDiagnostics(text);
       setInput(text);
+      setChatError(diag.ok ? null : diag.reason);
       composerRef.current?.focus();
     }
   };
@@ -949,6 +956,14 @@ export function AIChatPanel({
           className="textarea"
           rows={2}
           value={input}
+          onPaste={(e) => {
+            if (!allowFillMap) return;
+            const pasted = e.clipboardData?.getData('text');
+            if (pasted && hasStructuredAiJson(pasted)) {
+              e.preventDefault();
+              importJsonIntoChat(pasted);
+            }
+          }}
           onChange={(e) => {
             const val = e.target.value;
             if (allowFillMap && hasStructuredAiJson(val)) {

@@ -1026,7 +1026,13 @@
 
 .easy-two-btns .btn {
   width: 100%;
-  min-height: 36px;
+  min-height: 40px;
+}
+
+@media (max-width: 340px) {
+  .easy-two-btns {
+    grid-template-columns: 1fr;
+  }
 }
 
 .modal-title {
@@ -1275,13 +1281,14 @@
   }
 
   .floating-drawer {
-    left: 8px;
-    right: 8px;
-    top: auto;
-    bottom: calc(62px + env(safe-area-inset-bottom, 0px));
+    left: 6px;
+    right: 6px;
+    top: 50px;
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
     width: auto;
     max-width: none;
-    height: 76dvh;
+    height: auto;
+    z-index: 35;
     overscroll-behavior: contain;
   }
 

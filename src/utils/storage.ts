@@ -1,5 +1,6 @@
 import { DOMAIN_LIST, normalizeEmotion } from '../constants/taxonomy';
 import type { Answer, Domain, LinkType, MemoryLink, MemoryNode, NodeStatus } from '../types/constellation';
+import { repairAndParseJsonCandidates } from './localExtractor';
 
 export const STORAGE_KEY = 'memory-constellation:v1';
 
@@ -112,38 +113,38 @@ export type ParseImportResult =
   | { ok: false; error: string };
 
 export function parseImport(jsonText: string): ParseImportResult {
-  // Gracefully unwrap ```json``` code fences and surrounding prose when someone pastes an AI reply here
-  let candidate = jsonText.trim();
-  const fenced = candidate.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenced) {
-    candidate = fenced[1].trim();
-  }
-  const objStart = candidate.indexOf('{');
-  const objEnd = candidate.lastIndexOf('}');
-  if (objStart !== -1 && objEnd > objStart) {
-    candidate = candidate.slice(objStart, objEnd + 1);
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(candidate);
-  } catch {
-    return { ok: false, error: 'That text is not valid JSON. Please check for missing commas or quotes.' };
+  const candidates = repairAndParseJsonCandidates(jsonText);
+  let parsed: unknown = null;
+  for (const c of candidates) {
+    if (Array.isArray(c)) {
+      parsed = c;
+      break;
+    }
+    if (c && typeof c === 'object') {
+      const o = c as Record<string, unknown>;
+      if (Array.isArray(o.nodes) || Array.isArray(o.proposedNodes)) {
+        parsed = c;
+        break;
+      }
+    }
   }
 
-  if (!parsed || typeof parsed !== 'object') {
-    return { ok: false, error: 'Expected a JSON object with a "nodes" array.' };
+  if (!parsed) {
+    return { ok: false, error: 'That text is not valid JSON with a "nodes" list. Please copy the full AI JSON reply again.' };
   }
 
-  const obj = parsed as Record<string, unknown>;
-  const rawNodesList = Array.isArray(obj.nodes)
-    ? obj.nodes
-    : Array.isArray(obj.proposedNodes)
-      ? obj.proposedNodes
-      : null;
+  const rawNodesList = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray((parsed as Record<string, unknown>).nodes)
+      ? ((parsed as Record<string, unknown>).nodes as unknown[])
+      : Array.isArray((parsed as Record<string, unknown>).proposedNodes)
+        ? ((parsed as Record<string, unknown>).proposedNodes as unknown[])
+        : null;
   if (!rawNodesList) {
     return { ok: false, error: 'Missing required "nodes" array in JSON.' };
   }
+
+  const obj = (!Array.isArray(parsed) ? parsed : {}) as Record<string, unknown>;
 
   const warnings: string[] = [];
   const nowIso = new Date().toISOString();
@@ -235,13 +236,17 @@ export function parseImport(jsonText: string): ParseImportResult {
         ? l.fromId.trim()
         : typeof l.fromRef === 'string' && l.fromRef.trim()
           ? l.fromRef.trim()
-          : '';
+          : typeof l.from === 'string' && l.from.trim()
+            ? l.from.trim()
+            : '';
     const rawTo =
       typeof l.toId === 'string' && l.toId.trim()
         ? l.toId.trim()
         : typeof l.toRef === 'string' && l.toRef.trim()
           ? l.toRef.trim()
-          : '';
+          : typeof l.to === 'string' && l.to.trim()
+            ? l.to.trim()
+            : '';
     const fromId = refToId.get(rawFrom) || rawFrom;
     const toId = refToId.get(rawTo) || rawTo;
     if (!nodeIdSet.has(fromId) || !nodeIdSet.has(toId) || fromId === toId) {
