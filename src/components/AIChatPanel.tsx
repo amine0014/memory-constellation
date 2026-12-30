@@ -156,8 +156,13 @@ export function AIChatPanel({
 
   const endRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const lastAutoImportRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
 
   const importJsonIntoChat = (rawText: string): boolean => {
+    const nowMs = Date.now();
+    if (rawText === lastAutoImportRef.current.text && nowMs - lastAutoImportRef.current.at < 800) {
+      return true;
+    }
     const local = extractConstellationLocally(rawText);
     if (local.safetyStop) {
       setCrisisGuidance({
@@ -204,6 +209,7 @@ export function AIChatPanel({
       }));
     }
     onMessagesChange([...messages, userMsg, botMsg]);
+    lastAutoImportRef.current = { text: rawText, at: nowMs };
     setInput('');
     setChatError(null);
     return true;
