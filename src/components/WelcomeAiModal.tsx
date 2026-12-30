@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { Check, Copy, Loader2, Plug, Sparkles, Wand2, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Copy, Loader2, Plug, Sparkles, Wand2, X } from 'lucide-react';
 import { EMOTION_META, LINK_META, getEmotionColor } from '../constants/taxonomy';
-import { sendAiChat, updateAiConfig } from '../services/aiClient';
+import { sendAiChat, testAiConnection, updateAiConfig } from '../services/aiClient';
+import { KEY_HELP_LINKS, detectProviderFromKey } from '../services/directBrowserAi';
 import type {
   AIProviderId,
   AIStatus,
@@ -23,11 +24,11 @@ const PROVIDER_CARDS: Array<{
   defaultBaseUrl?: string;
   keyPlaceholder: string;
 }> = [
-  { id: 'anthropic', label: 'Claude', defaultModel: 'claude-3-5-haiku-latest', keyPlaceholder: 'sk-ant-…' },
-  { id: 'openai', label: 'ChatGPT', defaultModel: 'gpt-4o-mini', defaultBaseUrl: 'https://api.openai.com/v1', keyPlaceholder: 'sk-…' },
-  { id: 'gemini', label: 'Gemini', defaultModel: 'gemini-2.5-flash', keyPlaceholder: 'AIza…' },
-  { id: 'compatible', label: 'Custom / Ollama', defaultModel: 'llama3.2', defaultBaseUrl: 'http://localhost:11434/v1', keyPlaceholder: 'Optional for localhost' },
-  { id: 'demo', label: 'Instant Browser Mode', defaultModel: 'local-browser', keyPlaceholder: '' },
+  { id: 'gemini', label: 'Gemini', defaultModel: 'gemini-2.5-flash', keyPlaceholder: 'Paste Gemini key (AIza…)' },
+  { id: 'openai', label: 'ChatGPT', defaultModel: 'gpt-4o-mini', defaultBaseUrl: 'https://api.openai.com/v1', keyPlaceholder: 'Paste OpenAI key (sk-…)' },
+  { id: 'anthropic', label: 'Claude', defaultModel: 'claude-3-5-haiku-latest', keyPlaceholder: 'Paste Claude key (sk-ant-…)' },
+  { id: 'compatible', label: 'OpenRouter / Custom', defaultModel: 'openai/gpt-4o-mini', defaultBaseUrl: 'https://openrouter.ai/api/v1', keyPlaceholder: 'Paste key (sk-or-… or optional for Ollama)' },
+  { id: 'demo', label: 'Instant Mode', defaultModel: 'local-browser', keyPlaceholder: '' },
 ];
 
 interface WelcomeAiModalProps {
@@ -47,17 +48,15 @@ export function WelcomeAiModal({
   onLoadSample,
   onStartBlank,
 }: WelcomeAiModalProps) {
-  const localServerOnline =
-    aiStatus.available || (aiStatus.provider === 'none' && !aiStatus.reason.toLowerCase().includes('offline') && !aiStatus.reason.toLowerCase().includes('unreachable'));
+  const localServerOnline = Boolean(aiStatus.serverOnline);
 
   const [selectedProvider, setSelectedProvider] = useState<AIProviderId>(
-    localServerOnline && aiStatus.provider === 'anthropic'
-      ? 'anthropic'
-      : localServerOnline && aiStatus.provider === 'openai'
-        ? 'openai'
-        : localServerOnline && aiStatus.provider === 'gemini'
-          ? 'gemini'
-          : 'demo',
+    aiStatus.provider === 'gemini' ||
+      aiStatus.provider === 'openai' ||
+      aiStatus.provider === 'anthropic' ||
+      aiStatus.provider === 'compatible'
+      ? (aiStatus.provider as AIProviderId)
+      : 'demo',
   );
   const [modelInput, setModelInput] = useState(
     PROVIDER_CARDS.find((p) => p.id === selectedProvider)?.defaultModel || '',
@@ -66,6 +65,8 @@ export function WelcomeAiModal({
     PROVIDER_CARDS.find((p) => p.id === selectedProvider)?.defaultBaseUrl || '',
   );
   const [apiKeyInput, setApiKeyInput] = useState('');
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [detectedLabel, setDetectedLabel] = useState<string | null>(null);
   const [cfgBusy, setCfgBusy] = useState(false);
   const [cfgMessage, setCfgMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -89,16 +90,29 @@ export function WelcomeAiModal({
       setModelInput(meta.defaultModel);
       setBaseUrlInput(meta.defaultBaseUrl || '');
     }
-    setApiKeyInput('');
+    setDetectedLabel(null);
     setCfgMessage(null);
   };
 
-  const handleConnectServerProvider = async () => {
+  const handleApiKeyChange = (value: string) => {
+    setApiKeyInput(value);
+    const detected = detectProviderFromKey(value);
+    if (detected) {
+      setSelectedProvider(detected.provider);
+      setModelInput(detected.model);
+      setBaseUrlInput(detected.baseUrl || '');
+      setDetectedLabel(`Detected ${detected.label}`);
+    } else {
+      setDetectedLabel(null);
+    }
+  };
+
+  const handleConnectAndVerify = async () => {
     setCfgBusy(true);
     setCfgMessage(null);
     try {
       const next = await updateAiConfig({
-        provider: selectedProvider,
+        provider: selectedProvider === 'demo' ? 'gemini' : selectedProvider,
         model: modelInput.trim(),
         apiKey: apiKeyInput.trim() || undefined,
         baseUrl: baseUrlInput.trim() || undefined,
@@ -107,7 +121,13 @@ export function WelcomeAiModal({
       onStatusUpdated(next);
       onGrantSessionConsent();
       setApiKeyInput('');
-      setCfgMessage({ type: 'ok', text: `Connected to ${next.provider}${next.model ? ` · ${next.model}` : ''}.` });
+      const testRes = await testAiConnection();
+      setCfgMessage({
+        type: testRes.ok ? 'ok' : 'err',
+        text: testRes.ok
+          ? `Connected & verified: ${next.provider} (${next.model})`
+          : testRes.message,
+      });
     } catch (err) {
       setCfgMessage({
         type: 'err',
@@ -129,7 +149,7 @@ export function WelcomeAiModal({
   const handleGenerate = async () => {
     const trimmed = memoryText.trim();
     if (!trimmed) {
-      setGenError('Paste a summary from your AI (or write a few bullets about yourself) first.');
+      setGenError('Paste a reply from your AI (or write a few bullets about yourself) first.');
       return;
     }
     if (detectCrisisText(trimmed).triggered) {
@@ -144,7 +164,7 @@ export function WelcomeAiModal({
       let nextNodes: ProposedNodeDraft[] = [];
       let nextLinks: ProposedLinkDraft[] = [];
 
-      if (localServerOnline && aiStatus.available && aiStatus.provider !== 'demo' && selectedProvider !== 'demo') {
+      if (aiStatus.available && aiStatus.provider !== 'demo' && selectedProvider !== 'demo') {
         const res = await sendAiChat({
           messages: [{ role: 'user', content: trimmed }],
           nodes: [],
@@ -169,7 +189,7 @@ export function WelcomeAiModal({
       }
 
       if (nextNodes.length === 0) {
-        setGenError('Could not find distinct bullets yet. Try adding 2–5 short sentences or bullet points.');
+        setGenError('Could not find distinct thoughts yet. Try adding 2–5 short sentences or paste the AI JSON reply.');
         return;
       }
 
@@ -178,7 +198,6 @@ export function WelcomeAiModal({
       setCheckedNodes(new Set(nextNodes.map((n) => n.tempId)));
       setCheckedLinks(new Set(nextLinks.map((_, i) => i)));
     } catch {
-      // Fall back gracefully to pure browser extraction so onboarding always works
       const local = extractConstellationLocally(trimmed);
       setProposedNodes(local.proposedNodes);
       setProposedLinks(local.proposedLinks);
@@ -211,8 +230,8 @@ export function WelcomeAiModal({
               </h2>
             </div>
             <p className="section-muted">
-              Link Claude, ChatGPT, Gemini, or a local model — or paste what your AI already knows about
-              you so it can build your 3D constellation for your approval.
+              Paste one API key to connect live AI — or copy the prompt into ChatGPT, Claude, or Gemini
+              and paste its reply below.
             </p>
           </div>
           <button type="button" className="btn btn-ghost btn-sm" onClick={onStartBlank} aria-label="Skip setup">
@@ -224,15 +243,15 @@ export function WelcomeAiModal({
           <CrisisBanner onDismiss={() => setCrisisTriggered(false)} />
         ) : (
           <>
-            {/* Step 1: Choose / Connect Model */}
+            {/* Step 1: One-paste easy AI connection */}
             <div className="card" style={{ display: 'grid', gap: 9 }}>
               <div className="row-between">
                 <strong style={{ fontSize: 12.5 }}>
                   <Plug size={13} style={{ verticalAlign: 'middle', marginRight: 5 }} aria-hidden="true" />
-                  1. Choose your AI
+                  1. Connect AI (optional)
                 </strong>
                 <span className="section-muted" style={{ fontSize: 10.5 }}>
-                  {localServerOnline ? 'Local proxy ready (keys stay off-browser)' : 'Static mode (100% in-browser)'}
+                  {localServerOnline ? 'Stored on local server' : 'Session-only in RAM'}
                 </span>
               </div>
 
@@ -250,60 +269,86 @@ export function WelcomeAiModal({
                 ))}
               </div>
 
-              {selectedProvider !== 'demo' && !localServerOnline && (
-                <p className="section-muted">
-                  To connect live <strong>{activeMeta.label}</strong> API keys safely without exposing them in the
-                  browser, run <code>npm run dev</code> locally. On this hosted preview,{' '}
-                  <strong>Instant Browser Mode</strong> works right below with zero data leaving your device.
-                </p>
-              )}
+              {/* Single paste box auto-detects Gemini, Claude, OpenAI, OpenRouter, or Groq */}
+              <div style={{ display: 'grid', gap: 6 }}>
+                <div className="row-between">
+                  <label className="section-muted" htmlFor="welcome-key">
+                    Paste API key (auto-detects provider)
+                  </label>
+                  {detectedLabel && <span className="tag tag-support">{detectedLabel}</span>}
+                </div>
+                <input
+                  id="welcome-key"
+                  type="password"
+                  className="input"
+                  value={apiKeyInput}
+                  onChange={(e) => handleApiKeyChange(e.target.value)}
+                  placeholder={selectedProvider === 'demo' ? 'Paste AIza…, sk-…, sk-ant-…, or sk-or-…' : activeMeta.keyPlaceholder}
+                  autoComplete="off"
+                />
+                <div className="key-help-row">
+                  <span>Need a key?</span>
+                  {KEY_HELP_LINKS.map((link) => (
+                    <a
+                      key={link.url}
+                      href={link.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="key-help-link"
+                    >
+                      {link.shortLabel} ↗
+                    </a>
+                  ))}
+                </div>
+              </div>
 
-              {selectedProvider !== 'demo' && localServerOnline && (
-                <div style={{ display: 'grid', gap: 7 }}>
-                  <div className="row-inline" style={{ alignItems: 'flex-end' }}>
-                    <div style={{ flex: 1, minWidth: 140 }}>
-                      <label className="section-muted" htmlFor="welcome-model">Model</label>
-                      <input
-                        id="welcome-model"
-                        className="input"
-                        value={modelInput}
-                        onChange={(e) => setModelInput(e.target.value)}
-                      />
-                    </div>
-                    <div style={{ flex: 1.4, minWidth: 160 }}>
-                      <label className="section-muted" htmlFor="welcome-key">API Key (kept server-side)</label>
-                      <input
-                        id="welcome-key"
-                        type="password"
-                        className="input"
-                        value={apiKeyInput}
-                        onChange={(e) => setApiKeyInput(e.target.value)}
-                        placeholder={activeMeta.keyPlaceholder}
-                        autoComplete="off"
-                      />
-                    </div>
-                  </div>
-                  {(selectedProvider === 'openai' || selectedProvider === 'compatible') && (
-                    <div>
-                      <label className="section-muted" htmlFor="welcome-url">Base URL</label>
-                      <input
-                        id="welcome-url"
-                        className="input"
-                        value={baseUrlInput}
-                        onChange={(e) => setBaseUrlInput(e.target.value)}
-                        placeholder="http://localhost:11434/v1"
-                      />
+              {(apiKeyInput.trim().length > 0 || selectedProvider !== 'demo') && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ justifySelf: 'flex-start', padding: '2px 4px', fontSize: 11 }}
+                    onClick={() => setShowAdvanced((s) => !s)}
+                  >
+                    {showAdvanced ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                    Advanced (model / URL)
+                  </button>
+
+                  {showAdvanced && (
+                    <div className="row-inline" style={{ alignItems: 'flex-end' }}>
+                      <div style={{ flex: 1, minWidth: 140 }}>
+                        <label className="section-muted" htmlFor="welcome-model">Model</label>
+                        <input
+                          id="welcome-model"
+                          className="input"
+                          value={modelInput}
+                          onChange={(e) => setModelInput(e.target.value)}
+                        />
+                      </div>
+                      {(selectedProvider === 'openai' || selectedProvider === 'compatible') && (
+                        <div style={{ flex: 1.3, minWidth: 160 }}>
+                          <label className="section-muted" htmlFor="welcome-url">Base URL</label>
+                          <input
+                            id="welcome-url"
+                            className="input"
+                            value={baseUrlInput}
+                            onChange={(e) => setBaseUrlInput(e.target.value)}
+                            placeholder="https://openrouter.ai/api/v1"
+                          />
+                        </div>
+                      )}
                     </div>
                   )}
+
                   <div className="row-inline">
                     <button
                       type="button"
                       className="btn btn-sm"
-                      disabled={cfgBusy}
-                      onClick={() => void handleConnectServerProvider()}
+                      disabled={cfgBusy || (!apiKeyInput.trim() && selectedProvider !== 'compatible')}
+                      onClick={() => void handleConnectAndVerify()}
                     >
                       {cfgBusy ? <Loader2 size={12} className="spin" /> : <Check size={12} />}
-                      Connect {activeMeta.label}
+                      Connect &amp; verify
                     </button>
                     {cfgMessage && (
                       <span className={cfgMessage.type === 'ok' ? 'success-text' : 'error-text'}>
@@ -311,16 +356,16 @@ export function WelcomeAiModal({
                       </span>
                     )}
                   </div>
-                </div>
+                </>
               )}
             </div>
 
             {/* Step 2: Import what your AI already knows about you */}
             <div className="card" style={{ display: 'grid', gap: 9 }}>
-              <div className="row-between">
+              <div className="row-between" style={{ flexWrap: 'wrap' }}>
                 <strong style={{ fontSize: 12.5 }}>
                   <Wand2 size={13} style={{ verticalAlign: 'middle', marginRight: 5 }} aria-hidden="true" />
-                  2. Fill from what your AI already knows
+                  2. Fill from what your AI knows
                 </strong>
                 <button type="button" className="btn btn-sm" onClick={() => void handleCopyPrompt()}>
                   {copiedPrompt ? <Check size={12} /> : <Copy size={12} />}
@@ -328,8 +373,7 @@ export function WelcomeAiModal({
                 </button>
               </div>
               <p className="section-muted">
-                Copy that prompt into your ChatGPT, Claude, or Gemini chat, then paste its summary below to
-                populate your constellation (you review every dot before adding).
+                Copy that prompt into ChatGPT, Claude, or Gemini, then paste its reply below (no API key needed).
               </p>
 
               <textarea
@@ -337,7 +381,7 @@ export function WelcomeAiModal({
                 rows={4}
                 value={memoryText}
                 onChange={(e) => setMemoryText(e.target.value)}
-                placeholder={'- Left my stressful job last year.\n- Building my side project right now and feeling excited.\n- Planning to save 6 months of expenses next year.'}
+                placeholder={'Paste your AI reply here, or write a few bullets:\n- Left my stressful job last year.\n- Building my side project right now.'}
               />
 
               {genError && <p className="error-text">{genError}</p>}

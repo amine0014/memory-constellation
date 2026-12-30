@@ -66,6 +66,8 @@ export interface AIStatus {
   baseUrl?: string | null;
   hasKey?: boolean;
   maskedKey?: string | null;
+  serverOnline?: boolean;
+  directBrowser?: boolean;
   reason: string;
 }
 

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Eye,
   Loader2,
@@ -13,6 +15,7 @@ import {
 } from 'lucide-react';
 import { EMOTION_META, LINK_META, getEmotionColor } from '../constants/taxonomy';
 import { sendAiChat, testAiConnection, updateAiConfig } from '../services/aiClient';
+import { KEY_HELP_LINKS, detectProviderFromKey } from '../services/directBrowserAi';
 import type {
   AIProviderId,
   AIStatus,
@@ -131,6 +134,8 @@ export function AIChatPanel({
   );
   const [cfgBaseUrl, setCfgBaseUrl] = useState(aiStatus.baseUrl || '');
   const [cfgApiKey, setCfgApiKey] = useState('');
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [detectedLabel, setDetectedLabel] = useState<string | null>(null);
   const [persistEnv, setPersistEnv] = useState(false);
   const [cfgBusy, setCfgBusy] = useState(false);
   const [cfgFeedback, setCfgFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -163,7 +168,21 @@ export function AIChatPanel({
       setCfgBaseUrl(meta.defaultBaseUrl || '');
     }
     setCfgApiKey('');
+    setDetectedLabel(null);
     setCfgFeedback(null);
+  };
+
+  const handleApiKeyChange = (value: string) => {
+    setCfgApiKey(value);
+    const detected = detectProviderFromKey(value);
+    if (detected) {
+      setCfgProvider(detected.provider);
+      setCfgModel(detected.model);
+      setCfgBaseUrl(detected.baseUrl || '');
+      setDetectedLabel(`Detected ${detected.label}`);
+    } else {
+      setDetectedLabel(null);
+    }
   };
 
   const handleSaveConfig = async () => {
@@ -175,13 +194,18 @@ export function AIChatPanel({
         model: cfgModel.trim(),
         apiKey: cfgApiKey.trim() || undefined,
         baseUrl: cfgBaseUrl.trim() || undefined,
-        persistToEnv: persistEnv,
+        persistToEnv: Boolean(aiStatus.serverOnline && persistEnv),
       });
       onStatusUpdated(nextStatus);
+      if (nextStatus.directBrowser) onGrantSessionConsent();
       setCfgApiKey('');
+      setDetectedLabel(null);
+      const result = await testAiConnection();
       setCfgFeedback({
-        type: 'ok',
-        text: `Connected to ${nextStatus.provider}${nextStatus.model ? ` (${nextStatus.model})` : ''}.${persistEnv ? ' Saved to .env.' : ''}`,
+        type: result.ok ? 'ok' : 'err',
+        text: result.ok
+          ? `Connected & verified: ${nextStatus.provider}${nextStatus.model ? ` (${nextStatus.model})` : ''}${nextStatus.serverOnline && persistEnv ? ' · Saved to .env' : ''}.`
+          : result.message,
       });
     } catch (err) {
       setCfgFeedback({
@@ -496,12 +520,14 @@ export function AIChatPanel({
         </div>
       </div>
 
-      {/* Collapsible Multi-Model Connection Settings */}
+      {/* Collapsible Easy Multi-Model Connection Settings */}
       {showConfig && (
         <div className="card" style={{ display: 'grid', gap: 9 }}>
           <div className="row-between">
             <strong style={{ fontSize: 12.5 }}>Connect AI Model</strong>
-            <span className="section-muted" style={{ fontSize: 10.5 }}>Keys stay on local server</span>
+            <span className="section-muted" style={{ fontSize: 10.5 }}>
+              {aiStatus.serverOnline ? 'Keys stay on local server' : 'Session-only in RAM'}
+            </span>
           </div>
 
           <div className="pill-grid" role="group" aria-label="AI provider">
@@ -521,48 +547,21 @@ export function AIChatPanel({
           {cfgProvider !== 'demo' && (
             <>
               <div className="field" style={{ marginBottom: 0 }}>
-                <label className="field-label" htmlFor="cfg-model">Model</label>
-                <input
-                  id="cfg-model"
-                  list="cfg-model-presets"
-                  className="input"
-                  value={cfgModel}
-                  onChange={(e) => setCfgModel(e.target.value)}
-                  placeholder="Enter model name"
-                />
-                <datalist id="cfg-model-presets">
-                  {activeProviderMeta.models.map((m) => (
-                    <option key={m} value={m} />
-                  ))}
-                </datalist>
-              </div>
-
-              {(cfgProvider === 'openai' || cfgProvider === 'compatible') && (
-                <div className="field" style={{ marginBottom: 0 }}>
-                  <label className="field-label" htmlFor="cfg-baseurl">Base URL</label>
-                  <input
-                    id="cfg-baseurl"
-                    className="input"
-                    value={cfgBaseUrl}
-                    onChange={(e) => setCfgBaseUrl(e.target.value)}
-                    placeholder="http://localhost:11434/v1"
-                  />
-                </div>
-              )}
-
-              <div className="field" style={{ marginBottom: 0 }}>
                 <label className="field-label" htmlFor="cfg-apikey">
-                  <span>API Key</span>
-                  {aiStatus.provider === cfgProvider && aiStatus.maskedKey && (
-                    <span className="tag tag-support">Saved: {aiStatus.maskedKey}</span>
-                  )}
+                  <span>API Key (auto-detects provider)</span>
+                  <span className="row-inline" style={{ gap: 4 }}>
+                    {detectedLabel && <span className="tag tag-support">{detectedLabel}</span>}
+                    {!detectedLabel && aiStatus.provider === cfgProvider && aiStatus.maskedKey && (
+                      <span className="tag tag-support">Saved: {aiStatus.maskedKey}</span>
+                    )}
+                  </span>
                 </label>
                 <input
                   id="cfg-apikey"
                   type="password"
                   className="input"
                   value={cfgApiKey}
-                  onChange={(e) => setCfgApiKey(e.target.value)}
+                  onChange={(e) => handleApiKeyChange(e.target.value)}
                   placeholder={
                     aiStatus.provider === cfgProvider && aiStatus.hasKey
                       ? 'Leave blank to keep saved key'
@@ -570,17 +569,77 @@ export function AIChatPanel({
                   }
                   autoComplete="off"
                 />
+                <div className="key-help-row">
+                  <span>Get key:</span>
+                  {KEY_HELP_LINKS.map((link) => (
+                    <a
+                      key={link.url}
+                      href={link.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="key-help-link"
+                    >
+                      {link.shortLabel} ↗
+                    </a>
+                  ))}
+                </div>
               </div>
 
-              <label className="row-inline" style={{ fontSize: 11.5, color: 'var(--text-secondary)', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={persistEnv}
-                  onChange={(e) => setPersistEnv(e.target.checked)}
-                  style={{ margin: 0 }}
-                />
-                Save connection to local <code>.env</code> (gitignored)
-              </label>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                style={{ justifySelf: 'flex-start', padding: '2px 4px', fontSize: 11 }}
+                onClick={() => setShowAdvanced((s) => !s)}
+              >
+                {showAdvanced ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                Advanced (model / URL)
+              </button>
+
+              {showAdvanced && (
+                <>
+                  <div className="field" style={{ marginBottom: 0 }}>
+                    <label className="field-label" htmlFor="cfg-model">Model</label>
+                    <input
+                      id="cfg-model"
+                      list="cfg-model-presets"
+                      className="input"
+                      value={cfgModel}
+                      onChange={(e) => setCfgModel(e.target.value)}
+                      placeholder="Enter model name"
+                    />
+                    <datalist id="cfg-model-presets">
+                      {activeProviderMeta.models.map((m) => (
+                        <option key={m} value={m} />
+                      ))}
+                    </datalist>
+                  </div>
+
+                  {(cfgProvider === 'openai' || cfgProvider === 'compatible') && (
+                    <div className="field" style={{ marginBottom: 0 }}>
+                      <label className="field-label" htmlFor="cfg-baseurl">Base URL</label>
+                      <input
+                        id="cfg-baseurl"
+                        className="input"
+                        value={cfgBaseUrl}
+                        onChange={(e) => setCfgBaseUrl(e.target.value)}
+                        placeholder="http://localhost:11434/v1"
+                      />
+                    </div>
+                  )}
+
+                  {aiStatus.serverOnline && (
+                    <label className="row-inline" style={{ fontSize: 11.5, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={persistEnv}
+                        onChange={(e) => setPersistEnv(e.target.checked)}
+                        style={{ margin: 0 }}
+                      />
+                      Save connection to local <code>.env</code> (gitignored)
+                    </label>
+                  )}
+                </>
+              )}
             </>
           )}
 
@@ -593,10 +652,10 @@ export function AIChatPanel({
           <div className="row-inline">
             <button type="button" className="btn btn-primary btn-sm" disabled={cfgBusy} onClick={() => void handleSaveConfig()}>
               {cfgBusy ? <Loader2 size={12} className="spin" /> : <Check size={12} />}
-              Save & connect
+              Connect &amp; verify
             </button>
             <button type="button" className="btn btn-sm" disabled={cfgBusy} onClick={() => void handleTestConnection()}>
-              Test connection
+              Test
             </button>
           </div>
         </div>

@@ -11,6 +11,16 @@ import type {
   ProposedNodeDraft,
 } from '../types/constellation';
 import { getTodayIso } from '../utils/checkin';
+import {
+  analyzeDirectBrowser,
+  chatDirectBrowser,
+  clearDirectBrowserConfig,
+  getDirectBrowserStatus,
+  hasDirectBrowserConfig,
+  refineDirectBrowser,
+  setDirectBrowserConfig,
+  testDirectBrowserConnection,
+} from './directBrowserAi';
 
 export type AnalyzeResponse =
   | { safetyStop: true; guidance: CrisisGuidance }
@@ -27,26 +37,21 @@ export type ChatResponse =
       proposedLinks: ProposedLinkDraft[];
     };
 
+let localServerOnlineCache: boolean | null = null;
+
 export async function fetchAiStatus(): Promise<AIStatus> {
   try {
     const res = await fetch('/api/ai/status');
-    if (!res.ok) {
-      return {
-        available: false,
-        provider: 'none',
-        model: null,
-        reason: 'AI server is unreachable. You can fill in the four questions manually.',
-      };
+    if (res.ok) {
+      localServerOnlineCache = true;
+      const data = (await res.json()) as AIStatus;
+      return { ...data, serverOnline: true, directBrowser: false };
     }
-    return (await res.json()) as AIStatus;
   } catch {
-    return {
-      available: false,
-      provider: 'none',
-      model: null,
-      reason: 'AI server is offline. You can fill in the four questions manually.',
-    };
+    // Fall through to static / direct browser mode
   }
+  localServerOnlineCache = false;
+  return getDirectBrowserStatus();
 }
 
 export async function updateAiConfig(payload: {
@@ -56,16 +61,32 @@ export async function updateAiConfig(payload: {
   baseUrl?: string;
   persistToEnv?: boolean;
 }): Promise<AIStatus> {
-  const res = await fetch('/api/ai/config', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data?.error || `Could not save model configuration (${res.status}).`);
+  if (localServerOnlineCache !== false) {
+    try {
+      const res = await fetch('/api/ai/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        localServerOnlineCache = true;
+        clearDirectBrowserConfig();
+        return { ...(data as AIStatus), serverOnline: true, directBrowser: false };
+      }
+      if (res.status < 500) {
+        throw new Error(data?.error || `Could not save model configuration (${res.status}).`);
+      }
+    } catch (err) {
+      if (err instanceof Error && !err.message.toLowerCase().includes('fetch')) {
+        throw err;
+      }
+      localServerOnlineCache = false;
+    }
   }
-  return data as AIStatus;
+
+  // Static host / phone mode: store key strictly in RAM for this browser tab only
+  return setDirectBrowserConfig(payload);
 }
 
 export async function testAiConnection(): Promise<{
@@ -74,12 +95,21 @@ export async function testAiConnection(): Promise<{
   provider?: string;
   model?: string | null;
 }> {
-  const res = await fetch('/api/ai/test', { method: 'POST' });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    return { ok: false, message: data?.error || `Connection test failed (${res.status}).` };
+  if (hasDirectBrowserConfig() && localServerOnlineCache === false) {
+    return testDirectBrowserConnection();
   }
-  return data;
+  try {
+    const res = await fetch('/api/ai/test', { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (hasDirectBrowserConfig()) return testDirectBrowserConnection();
+      return { ok: false, message: data?.error || `Connection test failed (${res.status}).` };
+    }
+    return data;
+  } catch {
+    if (hasDirectBrowserConfig()) return testDirectBrowserConnection();
+    return { ok: false, message: 'No AI server reachable. Paste your API key to connect directly in this tab.' };
+  }
 }
 
 export async function sendAiChat(params: {
@@ -89,6 +119,9 @@ export async function sendAiChat(params: {
   allowReadMap: boolean;
   allowFillMap: boolean;
 }): Promise<ChatResponse> {
+  if (hasDirectBrowserConfig() && localServerOnlineCache === false) {
+    return chatDirectBrowser(params);
+  }
   const res = await fetch('/api/ai/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -105,6 +138,9 @@ export async function sendAiChat(params: {
 }
 
 export async function requestAiAnalyze(rawText: string): Promise<AnalyzeResponse> {
+  if (hasDirectBrowserConfig() && localServerOnlineCache === false) {
+    return analyzeDirectBrowser(rawText);
+  }
   const res = await fetch('/api/ai/analyze', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -124,6 +160,9 @@ export async function requestAiRefine(params: {
   answers: Answer[];
   lockedFields: string[];
 }): Promise<AnalyzeResponse> {
+  if (hasDirectBrowserConfig() && localServerOnlineCache === false) {
+    return refineDirectBrowser(params);
+  }
   const res = await fetch('/api/ai/refine', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
