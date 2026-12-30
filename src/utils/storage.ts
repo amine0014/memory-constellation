@@ -1,0 +1,230 @@
+import { DOMAIN_LIST, normalizeEmotion } from '../constants/taxonomy';
+import type { Answer, Domain, LinkType, MemoryLink, MemoryNode, NodeStatus } from '../types/constellation';
+
+export const STORAGE_KEY = 'memory-constellation:v1';
+
+export interface StoredState {
+  version: 1;
+  nodes: MemoryNode[];
+  links: MemoryLink[];
+}
+
+const VALID_STATUSES: NodeStatus[] = ['past', 'present', 'possible', 'waiting', 'dropped'];
+const VALID_LINK_TYPES: LinkType[] = ['supports', 'conflicts', 'led_to'];
+
+function clamp(value: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function sanitizeDomains(raw: unknown): Domain[] {
+  if (!Array.isArray(raw)) return ['Work/Study'];
+  const valid = raw.filter((d): d is Domain => typeof d === 'string' && DOMAIN_LIST.includes(d as Domain));
+  const unique = [...new Set(valid)];
+  return unique.length > 0 ? unique : ['Work/Study'];
+}
+
+function sanitizeAnswers(raw: unknown): Answer[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+    .map((item) => ({
+      question: typeof item.question === 'string' ? item.question : '',
+      reply: typeof item.reply === 'string' ? item.reply : '',
+      date: typeof item.date === 'string' ? item.date : new Date().toISOString().slice(0, 10),
+    }))
+    .filter((a) => a.question || a.reply);
+}
+
+/**
+ * Strips any accidental `color` key so color is always derived from emotion.
+ */
+export function stripColorField(node: MemoryNode): MemoryNode {
+  const clean: MemoryNode = {
+    id: node.id,
+    title: node.title,
+    note: node.note,
+    x: node.x,
+    y: node.y,
+    emotion: node.emotion,
+    secondaryEmotion: node.secondaryEmotion ?? null,
+    intensity: node.intensity,
+    domains: [...node.domains],
+    status: node.status,
+    checkInDate: node.checkInDate ?? null,
+    answers: node.answers.map((a) => ({ ...a })),
+    createdAt: node.createdAt,
+    updatedAt: node.updatedAt,
+  };
+  if (node.isSample) {
+    clean.isSample = true;
+  }
+  return clean;
+}
+
+export function loadState(): StoredState {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return { version: 1, nodes: [], links: [] };
+  }
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return { version: 1, nodes: [], links: [] };
+    const result = parseImport(raw);
+    if (!result.ok) {
+      return { version: 1, nodes: [], links: [] };
+    }
+    return { version: 1, nodes: result.nodes, links: result.links };
+  } catch {
+    return { version: 1, nodes: [], links: [] };
+  }
+}
+
+export function saveState(nodes: MemoryNode[], links: MemoryLink[]): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  const payload = serializeExport(nodes, links);
+  window.localStorage.setItem(STORAGE_KEY, payload);
+}
+
+export function serializeExport(nodes: MemoryNode[], links: MemoryLink[]): string {
+  const data = {
+    app: 'Memory Constellation',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    nodes: nodes.map(stripColorField),
+    links: links.map((l) => {
+      const clean: MemoryLink = {
+        id: l.id,
+        fromId: l.fromId,
+        toId: l.toId,
+        type: l.type,
+        reason: l.reason,
+      };
+      if (l.isSample) clean.isSample = true;
+      return clean;
+    }),
+  };
+  return JSON.stringify(data, null, 2);
+}
+
+export type ParseImportResult =
+  | { ok: true; nodes: MemoryNode[]; links: MemoryLink[]; warnings: string[] }
+  | { ok: false; error: string };
+
+export function parseImport(jsonText: string): ParseImportResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    return { ok: false, error: 'That text is not valid JSON. Please check for missing commas or quotes.' };
+  }
+
+  if (!parsed || typeof parsed !== 'object') {
+    return { ok: false, error: 'Expected a JSON object with a "nodes" array.' };
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  if (!Array.isArray(obj.nodes)) {
+    return { ok: false, error: 'Missing required "nodes" array in JSON.' };
+  }
+
+  const warnings: string[] = [];
+  const nowIso = new Date().toISOString();
+  const seenIds = new Set<string>();
+  const nodes: MemoryNode[] = [];
+
+  for (const [idx, rawNode] of obj.nodes.entries()) {
+    if (!rawNode || typeof rawNode !== 'object') {
+      warnings.push(`Skipped invalid node entry at index ${idx}.`);
+      continue;
+    }
+    const n = rawNode as Record<string, unknown>;
+    const id = typeof n.id === 'string' && n.id.trim() ? n.id.trim() : `node_${idx}_${Date.now()}`;
+    if (seenIds.has(id)) {
+      warnings.push(`Skipped duplicate node id "${id}".`);
+      continue;
+    }
+    seenIds.add(id);
+
+    const x = clamp(n.x, -100, 100, 0);
+    const y = clamp(n.y, -100, 100, 0);
+    const emotion = normalizeEmotion(n.emotion, 'calm');
+    let secondaryEmotion = null;
+    if (n.secondaryEmotion) {
+      const norm = normalizeEmotion(n.secondaryEmotion, emotion);
+      if (norm !== emotion) secondaryEmotion = norm;
+    }
+    const status: NodeStatus =
+      typeof n.status === 'string' && VALID_STATUSES.includes(n.status as NodeStatus)
+        ? (n.status as NodeStatus)
+        : x <= -15
+          ? 'past'
+          : x >= 15
+            ? 'possible'
+            : 'present';
+
+    const checkInDate =
+      typeof n.checkInDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(n.checkInDate)
+        ? n.checkInDate
+        : null;
+
+    const node: MemoryNode = {
+      id,
+      title: typeof n.title === 'string' && n.title.trim() ? n.title.trim() : 'Untitled thought',
+      note: typeof n.note === 'string' ? n.note : '',
+      x,
+      y,
+      emotion,
+      secondaryEmotion,
+      intensity: clamp(n.intensity, 1, 10, 5),
+      domains: sanitizeDomains(n.domains),
+      status,
+      checkInDate,
+      answers: sanitizeAnswers(n.answers),
+      createdAt: typeof n.createdAt === 'string' ? n.createdAt : nowIso,
+      updatedAt: typeof n.updatedAt === 'string' ? n.updatedAt : nowIso,
+    };
+    if (n.isSample === true) {
+      node.isSample = true;
+    }
+    nodes.push(node);
+  }
+
+  const nodeIdSet = new Set(nodes.map((n) => n.id));
+  const rawLinks = Array.isArray(obj.links) ? obj.links : [];
+  const links: MemoryLink[] = [];
+  const seenLinkIds = new Set<string>();
+
+  for (const [idx, rawLink] of rawLinks.entries()) {
+    if (!rawLink || typeof rawLink !== 'object') continue;
+    const l = rawLink as Record<string, unknown>;
+    const fromId = typeof l.fromId === 'string' ? l.fromId : '';
+    const toId = typeof l.toId === 'string' ? l.toId : '';
+    if (!nodeIdSet.has(fromId) || !nodeIdSet.has(toId) || fromId === toId) {
+      warnings.push(`Skipped link at index ${idx} referencing missing or identical nodes.`);
+      continue;
+    }
+    const id = typeof l.id === 'string' && l.id.trim() ? l.id.trim() : `link_${idx}_${Date.now()}`;
+    if (seenLinkIds.has(id)) continue;
+    seenLinkIds.add(id);
+
+    const type: LinkType =
+      typeof l.type === 'string' && VALID_LINK_TYPES.includes(l.type as LinkType)
+        ? (l.type as LinkType)
+        : 'supports';
+
+    const link: MemoryLink = {
+      id,
+      fromId,
+      toId,
+      type,
+      reason: typeof l.reason === 'string' ? l.reason : '',
+    };
+    if (l.isSample === true) {
+      link.isSample = true;
+    }
+    links.push(link);
+  }
+
+  return { ok: true, nodes, links, warnings };
+}

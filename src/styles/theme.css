@@ -1,0 +1,94 @@
+:root {
+  --bg-deep: #121215;
+  --bg-canvas: #18181b;
+  --bg-panel: rgba(20, 20, 24, 0.88);
+  --bg-panel-solid: #18181c;
+  --bg-card: rgba(255, 255, 255, 0.04);
+  --bg-card-hover: rgba(255, 255, 255, 0.075);
+  --bg-input: rgba(12, 12, 15, 0.9);
+
+  --border-subtle: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.2);
+  --border-accent: rgba(228, 228, 231, 0.55);
+
+  --text-primary: #ececf1;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+
+  --accent: #e4e4e7;
+  --accent-soft: rgba(255, 255, 255, 0.1);
+  --success: #22c55e;
+  --warning: #f59e0b;
+  --danger: #ef4444;
+  --danger-soft: rgba(239, 68, 68, 0.15);
+
+  /* Emotion colors (reference only; node color is always derived in JS) */
+  --emo-joy: #ffc107;
+  --emo-sadness: #3b82f6;
+  --emo-anger: #ef4444;
+  --emo-anxiety: #8b5cf6;
+  --emo-calm: #10b981;
+
+  --radius-sm: 7px;
+  --radius-md: 11px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  --shadow-lg: 0 24px 56px rgba(0, 0, 0, 0.65);
+  --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.5);
+
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+body {
+  font-family: var(--font-sans);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 13.5px;
+  line-height: 1.48;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid #e4e4e7;
+  outline-offset: 2px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
